@@ -147,6 +147,26 @@ describe('ProductsBulkService.restock', () => {
     ]);
   });
 
+  it('actualiza precios y, con cantidad 0, no suma existencia ni registra entrada', async () => {
+    const prisma = makeRestockPrisma(['coca', 'fanta']);
+    const service = new ProductsBulkService(prisma as never);
+
+    await service.restock([
+      { productId: 'coca', quantity: 6, purchasePrice: 10, sellPrice: 15 },
+      { productId: 'fanta', quantity: 0, sellPrice: 20 },
+    ]);
+
+    expect(prisma.product.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'coca' }, data: { stock: { increment: 6 }, purchasePrice: 10, sellPrice: 15 } }),
+    );
+    expect(prisma.product.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'fanta' }, data: { sellPrice: 20 } }),
+    );
+    expect(prisma.stockMovement.createMany).toHaveBeenCalledWith({
+      data: [{ productId: 'coca', type: 'ENTRADA', quantity: 6, reason: 'Agregado rápido' }],
+    });
+  });
+
   it('no toca nada si algún producto ya no existe', async () => {
     const prisma = makeRestockPrisma(['coca']);
     const service = new ProductsBulkService(prisma as never);

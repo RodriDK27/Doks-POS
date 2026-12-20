@@ -13,6 +13,12 @@ export class CreatePurchaseItemDto {
   @IsNumber({}, { message: 'La cantidad debe ser un número' })
   @Min(0.001, { message: 'La cantidad debe ser mayor a 0' })
   quantity: number;
+
+  /** Precio de venta nuevo, si cambió con esta compra */
+  @IsNumber({}, { message: 'El precio de venta debe ser un número' })
+  @Min(0, { message: 'El precio de venta no puede ser menor a 0' })
+  @IsOptional()
+  sellPrice?: number;
 }
 
 export class CreatePurchaseDto {
@@ -20,6 +26,7 @@ export class CreatePurchaseDto {
   @IsOptional()
   supplierId?: string;
 
+  /** Con productos, si viene, es lo que se pagó (puede no coincidir con la suma de los costos) */
   @IsNumber({}, { message: 'El total debe ser un número' })
   @Min(0.01, { message: 'El total debe ser mayor a 0' })
   @IsOptional()

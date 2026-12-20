@@ -69,6 +69,7 @@ export class PurchasesService {
         }
         total += item.costPrice * item.quantity;
       }
+      if (dto.total && dto.total > 0) total = dto.total;
     } else {
       if (!dto.total || dto.total <= 0) {
         throw new BadRequestException('Debes especificar un monto total o incluir productos para registrar el pago.');
@@ -123,6 +124,7 @@ export class PurchasesService {
             data: {
               stock: product.stock + item.quantity,
               purchasePrice: item.costPrice, // Actualizar costo al último precio de adquisición
+              ...(item.sellPrice !== undefined ? { sellPrice: item.sellPrice } : {}),
             },
           });
 
