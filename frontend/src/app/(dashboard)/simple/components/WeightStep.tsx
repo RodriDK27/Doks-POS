@@ -5,21 +5,8 @@ import { Banknote, ImageIcon, Keyboard, Scale } from 'lucide-react';
 import { getProductImageSrc } from '@/lib/productImages';
 import { roundMoney, weightQuantityForAmount } from '@/lib/utils';
 import { Product } from '../../pos/types';
-import { formatMoney, formatWeight } from '../helpers';
+import { WEIGHT_KILO_OPTIONS, WEIGHT_MONEY_OPTIONS, formatMoney, formatWeight } from '../helpers';
 import { SimpleOverlay } from './SimpleOverlay';
-
-/** Lo que más se pide a granel: "un cuarto", "medio", "un kilo"... */
-const KILO_OPTIONS = [
-  { kg: 0.25, label: 'Un cuarto' },
-  { kg: 0.5, label: 'Medio kilo' },
-  { kg: 0.75, label: 'Tres cuartos' },
-  { kg: 1, label: 'Un kilo' },
-  { kg: 1.5, label: 'Kilo y medio' },
-  { kg: 2, label: 'Dos kilos' },
-];
-
-/** "Deme $20 de jamón" */
-const MONEY_OPTIONS = [10, 20, 50, 100];
 
 interface WeightStepProps {
   product: Product;
@@ -61,7 +48,7 @@ export function WeightStep({ product, onPickKilos, onPickAmount, onOtherAmount, 
             <Scale className="h-7 w-7 text-indigo-600 dark:text-indigo-400" /> Por kilo
           </h2>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-            {KILO_OPTIONS.map(({ kg, label }) => (
+            {WEIGHT_KILO_OPTIONS.map(({ kg, label }) => (
               <button
                 key={kg}
                 type="button"
@@ -83,7 +70,7 @@ export function WeightStep({ product, onPickKilos, onPickAmount, onOtherAmount, 
             <Banknote className="h-7 w-7 text-emerald-600 dark:text-emerald-400" /> Por dinero
           </h2>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            {MONEY_OPTIONS.map((amount) => (
+            {WEIGHT_MONEY_OPTIONS.map((amount) => (
               <button
                 key={amount}
                 type="button"

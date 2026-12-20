@@ -10,11 +10,9 @@ import {
   Minus,
   X,
   Pause,
-  PackagePlus,
   Percent,
   Pencil,
   User,
-  LayoutGrid,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,22 +24,13 @@ import { Customer, Product } from '../types';
 
 /** Con texto en el buscador basta con unos cuantos resultados: si no está, se sigue escribiendo (12 = filas completas de 3, 4 o 6) */
 const MAX_SEARCH_RESULTS = 12;
-/** Al explorar una categoría sin escribir se muestran más, con scroll */
-const MAX_CATEGORY_RESULTS = 40;
 
 interface ExpressScannerMobileViewProps {
   searchQuery: string;
   onSearchQueryChange: (query: string) => void;
   onSearchSubmit: () => void;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
-  /** Abre la consulta de favoritos */
-  onOpenFavorites: () => void;
   onToggleFavorite: (product: Product) => void;
-  activeCategory: string;
-  onCategoryChange: (cat: string) => void;
-  categories: string[];
-  /** Foto de cada categoría (la suya o la de uno de sus productos), por nombre */
-  categoryImages: Map<string, string | null>;
   cartItems: CartItem[];
   cartItemsCount: number;
   getTotal: () => number;
@@ -70,8 +59,6 @@ interface ExpressScannerMobileViewProps {
   customers: Customer[];
   selectedCustomerId: string;
   setSelectedCustomerId: (id: string) => void;
-  /** Abre el agregado rápido (solo para quien puede administrar inventario) */
-  onQuickRestock?: () => void;
 }
 
 export function ExpressScannerMobileView({
@@ -79,12 +66,7 @@ export function ExpressScannerMobileView({
   onSearchQueryChange,
   onSearchSubmit,
   searchInputRef,
-  onOpenFavorites,
   onToggleFavorite,
-  activeCategory,
-  onCategoryChange,
-  categories,
-  categoryImages,
   cartItems,
   cartItemsCount,
   getTotal,
@@ -108,7 +90,6 @@ export function ExpressScannerMobileView({
   customers,
   selectedCustomerId,
   setSelectedCustomerId,
-  onQuickRestock,
 }: ExpressScannerMobileViewProps) {
   const currentTotal = getTotal();
   const subtotal = getSubtotal();
@@ -127,9 +108,8 @@ export function ExpressScannerMobileView({
     setSelectedSearchIndex(0);
   }
 
-  const isBrowsingCategory = activeCategory !== 'TODOS';
-  const isResultsOpen = !!searchQuery.trim() || isBrowsingCategory;
-  const visibleResults = filteredCatalog.slice(0, searchQuery.trim() ? MAX_SEARCH_RESULTS : MAX_CATEGORY_RESULTS);
+  const isResultsOpen = !!searchQuery.trim();
+  const visibleResults = filteredCatalog.slice(0, MAX_SEARCH_RESULTS);
   const hiddenResults = filteredCatalog.length - visibleResults.length;
   const hasDiscount = discountAmount > 0;
   const showDiscountEditor = isDiscountOpen || hasDiscount;
@@ -175,7 +155,6 @@ export function ExpressScannerMobileView({
 
   const closeResults = () => {
     onSearchQueryChange('');
-    onCategoryChange('TODOS');
     setSelectedSearchIndex(0);
   };
 
@@ -198,7 +177,7 @@ export function ExpressScannerMobileView({
 
   return (
     <div className="flex flex-col flex-1 h-full min-h-0 bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden p-3 gap-2.5">
-      {/* BARRA DE BÚSQUEDA / FAVORITOS / AGREGADO RÁPIDO */}
+      {/* BARRA DE BÚSQUEDA */}
       <div className="relative shrink-0 flex gap-2 items-center z-30">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -249,50 +228,9 @@ export function ExpressScannerMobileView({
           )}
         </div>
 
-        {/* FAVORITOS: CONSULTA DE EXISTENCIA Y VENTAS */}
-        <Button
-          type="button"
-          variant="outline"
-          onClick={onOpenFavorites}
-          className="h-12 w-12 p-0 rounded-xl flex items-center justify-center border border-slate-200 dark:border-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-all cursor-pointer shrink-0"
-          title="Favoritos: existencia y ventas"
-          aria-label="Favoritos"
-        >
-          <Heart className="h-5 w-5 fill-rose-500 text-rose-500" />
-        </Button>
-
-        {/* AGREGADO RÁPIDO: SURTIR LO QUE LLEGÓ DEL PROVEEDOR */}
-        {onQuickRestock && (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onQuickRestock}
-            className="h-12 w-12 p-0 rounded-xl flex items-center justify-center border border-slate-200 dark:border-slate-800 text-amber-600 dark:text-amber-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all cursor-pointer shrink-0"
-            title="Llegó mercancía: surtir varios productos a la vez"
-            aria-label="Llegó mercancía"
-          >
-            <PackagePlus className="h-5 w-5" />
-          </Button>
-        )}
-
-        {/* LISTA FLOTANTE DE RESULTADOS (BÚSQUEDA O CATEGORÍA) */}
+        {/* LISTA FLOTANTE DE RESULTADOS */}
         {isResultsOpen && (
           <div className="absolute left-0 right-0 top-13 z-50 max-h-96 sm:max-h-[70vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-1.5 animate-in fade-in duration-150">
-            {isBrowsingCategory && (
-              <div className="flex items-center justify-between px-2 py-1.5">
-                <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                  {activeCategory} · {filteredCatalog.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={closeResults}
-                  className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
-                  aria-label="Cerrar categoría"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            )}
             {visibleResults.length > 0 ? (
               <div ref={resultsGridRef} className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2 p-1">
                 {visibleResults.map((prod, idx) => (
@@ -307,60 +245,17 @@ export function ExpressScannerMobileView({
               </div>
             ) : (
               <div className="p-4 text-center text-xs text-slate-400 font-bold">
-                {searchQuery.trim()
-                  ? <>No se encontraron productos con &quot;{searchQuery}&quot;.</>
-                  : 'No hay productos en esta categoría.'}
+                No se encontraron productos con &quot;{searchQuery}&quot;.
               </div>
             )}
             {hiddenResults > 0 && (
               <p className="px-2 py-2 text-center text-[10px] font-bold text-slate-400">
-                {searchQuery.trim()
-                  ? `Y ${hiddenResults} más: escribe más letras para encontrarlo.`
-                  : `Y ${hiddenResults} más: escribe en el buscador para filtrar.`}
+                Y {hiddenResults} más: escribe más letras para encontrarlo.
               </p>
             )}
           </div>
         )}
       </div>
-
-      {/* CATEGORÍAS DE UN TOQUE (CON SU FOTO) */}
-      {categories.length > 0 && (
-        <div className="flex items-stretch gap-1.5 overflow-x-auto scrollbar-none shrink-0 -mt-0.5 pb-0.5">
-          {['TODOS', ...categories].map((cat) => {
-            const isSelected = activeCategory === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => onCategoryChange(isSelected && cat !== 'TODOS' ? 'TODOS' : cat)}
-                title={cat === 'TODOS' ? 'Todas las categorías' : cat}
-                className={cn(
-                  'w-[68px] shrink-0 rounded-xl border overflow-hidden flex flex-col transition-all cursor-pointer active:scale-95',
-                  isSelected
-                    ? 'border-indigo-600 ring-2 ring-indigo-500/40 shadow-xs'
-                    : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-400'
-                )}
-              >
-                {cat === 'TODOS' ? (
-                  <div className="aspect-square w-full flex items-center justify-center bg-slate-50 dark:bg-slate-950/60">
-                    <LayoutGrid className="h-5 w-5 text-slate-400" />
-                  </div>
-                ) : (
-                  <ProductImage imageUrl={categoryImages.get(cat)} className="aspect-square w-full" iconClassName="h-4 w-4" />
-                )}
-                <span
-                  className={cn(
-                    'px-1 py-0.5 text-[10px] font-black truncate text-center',
-                    isSelected ? 'bg-indigo-600 text-white' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                  )}
-                >
-                  {cat.toUpperCase()}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       {/* TICKET EN VIVO */}
       <div
@@ -586,7 +481,7 @@ interface ProductCardProps {
   onToggleFavorite: () => void;
 }
 
-/** Tarjeta con foto de los resultados (búsqueda o categoría): se toca o se elige con flechas + Enter */
+/** Tarjeta con foto de los resultados de la búsqueda: se toca o se elige con flechas + Enter */
 function ProductCard({ product, isSelected, onAdd, onToggleFavorite }: ProductCardProps) {
   const isOutOfStock = product.stock <= 0;
   return (

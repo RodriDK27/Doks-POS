@@ -1,19 +1,23 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import useSWR from 'swr';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import Link from 'next/link';
 import {
   WifiOff,
   RefreshCw,
   History,
   Plus,
+  Heart,
+  PackagePlus,
+  Zap,
+  Receipt,
+  Keyboard,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import api from '@/lib/api';
 import { parseAxiosError } from '@/lib/errorMapper';
 import { cn } from '@/lib/utils';
-import { useAuthStore } from '@/store/useAuthStore';
 
 import { usePOS } from './hooks/usePOS';
 import { PaymentPanel } from './components/PaymentPanel';
@@ -30,22 +34,21 @@ import { DailySuppliersModal } from '../register/components/DailySuppliersModal'
 import { QuickRestockDialog } from '../inventory/components/QuickRestockDialog';
 import { FavoritesDialog } from './components/FavoritesDialog';
 import { useFavoriteToggle } from './hooks/useFavoriteToggle';
-import { QuickSupplierPaymentModal } from '@/components/QuickSupplierPaymentModal';
-import { PosMoreMenu } from './components/PosMoreMenu';
 import { LastSaleBar } from './components/LastSaleBar';
 import { TicketDetailsDialog } from '../tickets/components/TicketDetailsDialog';
 import type { Sale } from '../tickets/types';
-import type { Category } from '../inventory/types';
+
+const toolbarButton =
+  'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs h-8 rounded-xl flex items-center gap-1 px-2.5 active:scale-95 transition-all cursor-pointer shadow-2xs';
 
 export default function POSPage() {
   const [isOfflineSyncModalOpen, setIsOfflineSyncModalOpen] = useState(false);
   const [isQuickRestockOpen, setIsQuickRestockOpen] = useState(false);
+  // F7 abre la llegada de mercancía con el pago al proveedor ya activado
+  const [restockWithPayment, setRestockWithPayment] = useState(false);
   const [isFavoritesOpen, setIsFavoritesOpen] = useState(false);
   const toggleFavorite = useFavoriteToggle();
-  // Sumar existencias es de administración: el cajero no ve el botón
-  const canRestock = useAuthStore((s) => s.role === 'ADMIN' || s.role === 'GERENTE');
   const [isDailySuppliersOpen, setIsDailySuppliersOpen] = useState(false);
-  const [isQuickSupplierPaymentOpen, setIsQuickSupplierPaymentOpen] = useState(false);
   const {
     isOnline,
     isSyncing,
@@ -55,9 +58,6 @@ export default function POSPage() {
     getTotal,
     getSubtotal,
     searchQuery,
-    activeCategory,
-    setActiveCategory,
-    categories,
     customers,
     selectedCustomerId,
     setSelectedCustomerId,
@@ -126,20 +126,6 @@ export default function POSPage() {
     handleSearchQueryChange,
   } = usePOS();
 
-  // Foto de cada categoría: la que le puso el administrador o, si no tiene, la de su primer producto con foto
-  const { data: categoryRecords } = useSWR<Category[]>(isOnline ? '/categories' : null);
-  const categoryImages = useMemo(() => {
-    const images = new Map<string, string>();
-    for (const record of categoryRecords ?? []) {
-      if (record.imageUrl) images.set(record.name.trim().toLowerCase(), record.imageUrl);
-    }
-    for (const product of catalogProducts) {
-      const key = product.category?.trim().toLowerCase();
-      if (key && product.imageUrl && !images.has(key)) images.set(key, product.imageUrl);
-    }
-    return new Map(categories.map((cat) => [cat, images.get(cat.trim().toLowerCase()) ?? null]));
-  }, [categoryRecords, catalogProducts, categories]);
-
   const [isCheckoutDrawerOpen, setIsCheckoutDrawerOpen] = useState(false);
   const [lastSaleTicket, setLastSaleTicket] = useState<Sale | null>(null);
 
@@ -188,37 +174,36 @@ export default function POSPage() {
     };
   }, [focusSearchInput]);
 
-  // Atajo F7 para abrir Pago Express a Proveedor
+  // F7: llegó mercancía con pago al proveedor (con el modal abierto, el propio modal usa F7)
   useEffect(() => {
+    if (isQuickRestockOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F7') {
         e.preventDefault();
-        setIsQuickSupplierPaymentOpen((prev) => !prev);
+        setRestockWithPayment(true);
+        setIsQuickRestockOpen(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [isQuickRestockOpen]);
 
-  // Coordinación del atajo F8 para abrir modal de cobro o confirmar venta
+  const openRestock = () => {
+    setRestockWithPayment(false);
+    setIsQuickRestockOpen(true);
+  };
+
+  // F8 solo abre el cobro; la venta se confirma con Enter dentro del cobro
   useEffect(() => {
-    const handleF8Event = async () => {
-      if (!isCheckoutDrawerOpen) {
-        if (cartItems.length > 0) {
-          openCheckout();
-        }
-      } else {
-        if (canCheckout && !isSubmitting) {
-          await handleCheckout();
-          setIsCheckoutDrawerOpen(false);
-          focusSearchInput();
-        }
+    const handleF8Event = () => {
+      if (!isCheckoutDrawerOpen && cartItems.length > 0) {
+        openCheckout();
       }
     };
 
     window.addEventListener('pos-f8-press', handleF8Event);
     return () => window.removeEventListener('pos-f8-press', handleF8Event);
-  }, [isCheckoutDrawerOpen, cartItems.length, canCheckout, isSubmitting, handleCheckout, focusSearchInput, openCheckout]);
+  }, [isCheckoutDrawerOpen, cartItems.length, openCheckout]);
 
   // Atajos de teclado generales (Escape para cerrar cobro, +, -, Delete para editar el ticket)
   useEffect(() => {
@@ -267,10 +252,82 @@ export default function POSPage() {
 
   return (
     <div className="flex flex-col h-[calc(100vh-9.8rem)] md:h-[calc(100vh-10.2rem)] overflow-hidden gap-2 select-none pb-1 sm:pb-2">
-      {/* BARRA COMPACTA DE ACCIONES Y HERRAMIENTAS DEL POS (OPTIMIZADA PARA TABLET) */}
+      {/* BARRA DE ACCIONES DEL POS: HERRAMIENTAS A LA IZQUIERDA, EXPRÉS A LA DERECHA */}
       <div className="flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-3 py-1.5 rounded-xl shadow-2xs">
-        <div className="flex items-center gap-2">
-          {/* ESTADO DE CONEXIÓN */}
+        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto scrollbar-none">
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(toolbarButton, 'shrink-0')}
+            onClick={() => setIsFavoritesOpen(true)}
+            title="Favoritos: existencia y ventas"
+          >
+            <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-500" />
+            <span className="hidden md:inline">Favoritos</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(toolbarButton, 'shrink-0')}
+            onClick={openRestock}
+            title="Llegó mercancía: surtir productos, cambiar precios y pagar al proveedor (F7 con pago)"
+          >
+            <PackagePlus className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            <span className="hidden md:inline">Llegó mercancía</span>
+            <span className="hidden md:inline text-[9px] px-1 py-0.2 bg-slate-100 dark:bg-slate-800 rounded font-black">F7</span>
+          </Button>
+
+          {suspendedCarts.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-amber-500/40 text-amber-700 dark:text-amber-400 bg-amber-500/10 font-bold text-xs h-8 rounded-xl flex items-center gap-1 px-2.5 active:scale-95 transition-all cursor-pointer relative shadow-2xs shrink-0"
+              onClick={() => setIsSuspendedOpen(true)}
+              title="Carritos en Espera"
+            >
+              <History className="h-3.5 w-3.5 text-amber-500" />
+              <span className="hidden md:inline">En espera</span>
+              <span className="h-4 w-4 bg-amber-500 text-slate-950 rounded-full flex items-center justify-center text-[9px] font-black">
+                {suspendedCarts.length}
+              </span>
+            </Button>
+          )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(toolbarButton, 'shrink-0')}
+            onClick={() => setIsDailySuppliersOpen(true)}
+            title="Preventas y proveedores diarios"
+          >
+            <Zap className="h-3.5 w-3.5 text-amber-500" />
+            <span className="hidden lg:inline">Preventas</span>
+          </Button>
+
+          <Link
+            href="/tickets"
+            title="Historial de tickets"
+            className={cn(toolbarButton, 'shrink-0 border bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800')}
+          >
+            <Receipt className="h-3.5 w-3.5 text-slate-500" />
+            <span className="hidden lg:inline">Tickets</span>
+          </Link>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(toolbarButton, 'shrink-0')}
+            onClick={() => setIsShortcutsHelpOpen(true)}
+            title="Atajos de teclado"
+          >
+            <Keyboard className="h-3.5 w-3.5 text-slate-500" />
+            <span className="hidden lg:inline">Atajos</span>
+          </Button>
+        </div>
+
+        {/* ESTADO DE CONEXIÓN Y EXPRÉS */}
+        <div className="flex items-center gap-2 shrink-0">
           {!isOnline && (
             <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 px-2 py-0.5 rounded-full border border-rose-200/40">
               <WifiOff className="h-3 w-3" /> Offline
@@ -286,29 +343,10 @@ export default function POSPage() {
               <span>{syncQueueCount} pendientes</span>
             </button>
           )}
-        </div>
-
-        {/* ACCIONES RÁPIDAS DEL POS */}
-        <div className="flex items-center gap-1.5">
-
-          {suspendedCarts.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-amber-500/40 text-amber-700 dark:text-amber-400 bg-amber-500/10 font-bold text-xs h-8 rounded-xl flex items-center gap-1 px-2.5 active:scale-95 transition-all cursor-pointer relative shadow-2xs"
-              onClick={() => setIsSuspendedOpen(true)}
-              title="Carritos en Espera"
-            >
-              <History className="h-3.5 w-3.5 text-amber-500" />
-              <span className="h-4 w-4 bg-amber-500 text-slate-950 rounded-full flex items-center justify-center text-[9px] font-black">
-                {suspendedCarts.length}
-              </span>
-            </Button>
-          )}
 
           <Button
             size="sm"
-            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 rounded-xl flex items-center gap-1 px-2.5 active:scale-95 transition-all cursor-pointer shadow-2xs border-none"
+            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-8 rounded-xl flex items-center gap-1 px-2.5 active:scale-95 transition-all cursor-pointer shadow-2xs border-none shrink-0"
             onClick={() => setIsGenericOpen(true)}
             title="Venta de producto sin código (F4)"
           >
@@ -316,12 +354,6 @@ export default function POSPage() {
             <span>Exprés</span>
             <span className="text-[9px] px-1 py-0.2 bg-white/20 rounded font-black text-white">F4</span>
           </Button>
-
-          <PosMoreMenu
-            onPaySupplier={() => setIsQuickSupplierPaymentOpen(true)}
-            onOpenDailySuppliers={() => setIsDailySuppliersOpen(true)}
-            onOpenShortcuts={() => setIsShortcutsHelpOpen(true)}
-          />
         </div>
       </div>
 
@@ -340,13 +372,7 @@ export default function POSPage() {
             onSearchQueryChange={handleSearchQueryChange}
             onSearchSubmit={handleSearchSubmit}
             searchInputRef={mobileSearchInputRef}
-            onQuickRestock={canRestock ? () => setIsQuickRestockOpen(true) : undefined}
-            onOpenFavorites={() => setIsFavoritesOpen(true)}
             onToggleFavorite={toggleFavorite}
-            activeCategory={activeCategory}
-            onCategoryChange={setActiveCategory}
-            categories={categories}
-            categoryImages={categoryImages}
             cartItems={cartItems}
             cartItemsCount={cartItemsCount}
             getTotal={getTotal}
@@ -481,8 +507,8 @@ export default function POSPage() {
         onAddWithoutRestock={handleAddWithoutRestock}
       />
 
-      {/* AGREGADO RÁPIDO: SURTIR LO QUE LLEGÓ DEL PROVEEDOR */}
-      <QuickRestockDialog open={isQuickRestockOpen} onOpenChange={setIsQuickRestockOpen} />
+      {/* LLEGÓ MERCANCÍA: SURTIR, CAMBIAR PRECIOS Y, SI SE QUIERE, PAGAR AL PROVEEDOR */}
+      <QuickRestockDialog open={isQuickRestockOpen} onOpenChange={setIsQuickRestockOpen} withPaymentOnOpen={restockWithPayment} />
 
       {/* FAVORITOS: CONSULTA DE EXISTENCIA Y VENTAS */}
       <FavoritesDialog open={isFavoritesOpen} onOpenChange={setIsFavoritesOpen} />
@@ -493,11 +519,6 @@ export default function POSPage() {
         onOpenChange={setIsDailySuppliersOpen}
       />
 
-      {/* MODAL UNIVERSAL PAGO EXPRESS A PROVEEDOR (1 PASO) */}
-      <QuickSupplierPaymentModal
-        open={isQuickSupplierPaymentOpen}
-        onOpenChange={setIsQuickSupplierPaymentOpen}
-      />
     </div>
   );
 }

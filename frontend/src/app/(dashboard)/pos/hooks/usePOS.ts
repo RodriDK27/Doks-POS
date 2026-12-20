@@ -157,15 +157,16 @@ export function usePOS() {
   const [selectedBulkProduct, setSelectedBulkProduct] = useState<Product | null>(null);
 
   const handleTouchAdd = (product: Product) => {
-    if (product.unitType === 'WEIGHT') {
-      setSelectedBulkProduct(product);
-      setIsBulkOpen(true);
-      return;
-    }
-
+    // Sin existencia primero se pide surtir, también a granel; después se elige cuánto vender
     if (product.stock <= 0) {
       setSelectedZeroStockProduct(product);
       setIsZeroStockModalOpen(true);
+      return;
+    }
+
+    if (product.unitType === 'WEIGHT') {
+      setSelectedBulkProduct(product);
+      setIsBulkOpen(true);
       return;
     }
     addToCart(product, 1);
@@ -228,14 +229,14 @@ export function usePOS() {
 
     const product = findProductByCode(code);
     if (product) {
-      if (product.unitType === 'WEIGHT') {
-        setSelectedBulkProduct(product);
-        setIsBulkOpen(true);
-        return;
-      }
       if (product.stock <= 0) {
         setSelectedZeroStockProduct(product);
         setIsZeroStockModalOpen(true);
+        return;
+      }
+      if (product.unitType === 'WEIGHT') {
+        setSelectedBulkProduct(product);
+        setIsBulkOpen(true);
         return;
       }
       addToCart(product, 1);
@@ -276,17 +277,17 @@ export function usePOS() {
 
     if (filteredCatalog.length > 0) {
       const targetProduct = filteredCatalog[selectedCatalogIndex] || filteredCatalog[0];
-      if (targetProduct.unitType === 'WEIGHT') {
-        setSelectedBulkProduct(targetProduct);
-        setIsBulkOpen(true);
+      if (targetProduct.stock <= 0) {
+        setSelectedZeroStockProduct(targetProduct);
+        setIsZeroStockModalOpen(true);
         setSearchQuery('');
         setSelectedCatalogIndex(0);
         return;
       }
 
-      if (targetProduct.stock <= 0) {
-        setSelectedZeroStockProduct(targetProduct);
-        setIsZeroStockModalOpen(true);
+      if (targetProduct.unitType === 'WEIGHT') {
+        setSelectedBulkProduct(targetProduct);
+        setIsBulkOpen(true);
         setSearchQuery('');
         setSelectedCatalogIndex(0);
         return;
@@ -371,13 +372,17 @@ export function usePOS() {
         setLocalProducts(updatedList);
       }
 
-      // Añadir al ticket con el nuevo stock reflejado
       const updatedProduct = { ...product, stock: newStock };
-      addToCart(updatedProduct, 1);
-      toast.success(`Stock de "${product.name}" actualizado a ${newStock} y añadido al ticket.`);
-
       setIsZeroStockModalOpen(false);
       setSelectedZeroStockProduct(null);
+      if (updatedProduct.unitType === 'WEIGHT') {
+        toast.success(`Existencia de "${product.name}" actualizada a ${formatQuantity(newStock)} kg.`);
+        setSelectedBulkProduct(updatedProduct);
+        setIsBulkOpen(true);
+        return;
+      }
+      addToCart(updatedProduct, 1);
+      toast.success(`Stock de "${product.name}" actualizado a ${newStock} y añadido al ticket.`);
     } catch (error) {
       toast.error(parseAxiosError(error, 'Error al restablecer stock.'));
     }
@@ -385,10 +390,15 @@ export function usePOS() {
 
   // Permitir vender sin restablecer (en caso de omitir ajuste)
   const handleAddWithoutRestock = useCallback((product: Product) => {
-    addToCart(product, 1);
-    toast.warning(`"${product.name}" añadido sin ajustar stock.`);
     setIsZeroStockModalOpen(false);
     setSelectedZeroStockProduct(null);
+    if (product.unitType === 'WEIGHT') {
+      setSelectedBulkProduct(product);
+      setIsBulkOpen(true);
+      return;
+    }
+    addToCart(product, 1);
+    toast.warning(`"${product.name}" añadido sin ajustar stock.`);
   }, [addToCart]);
 
   const total = getTotal();

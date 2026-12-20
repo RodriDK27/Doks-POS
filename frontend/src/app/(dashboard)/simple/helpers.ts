@@ -187,6 +187,19 @@ export function itemTotal(item: SimpleItem): number {
   return roundMoney(item.price * item.quantity);
 }
 
+/** Lo que más se pide a granel: "un cuarto", "medio", "un kilo"... */
+export const WEIGHT_KILO_OPTIONS = [
+  { kg: 0.25, label: 'Un cuarto' },
+  { kg: 0.5, label: 'Medio kilo' },
+  { kg: 0.75, label: 'Tres cuartos' },
+  { kg: 1, label: 'Un kilo' },
+  { kg: 1.5, label: 'Kilo y medio' },
+  { kg: 2, label: 'Dos kilos' },
+];
+
+/** "Deme $20 de jamón" */
+export const WEIGHT_MONEY_OPTIONS = [10, 20, 50, 100];
+
 const KILO_FRACTIONS: Record<string, string> = { '0.25': '¼', '0.5': '½', '0.75': '¾' };
 
 /** Peso como se dice en la tienda: "¼ kg", "1½ kg", "106 g" o "1.250 kg" */

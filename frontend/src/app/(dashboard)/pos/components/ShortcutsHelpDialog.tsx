@@ -26,7 +26,8 @@ export function ShortcutsHelpDialog({ open, onOpenChange }: ShortcutsHelpDialogP
           {[
             { key: 'F2', action: 'Enfoca automáticamente la barra de búsqueda de productos.' },
             { key: 'F4', action: 'Abre el diálogo de cobro rápido / artículo libre.' },
-            { key: 'F8', action: 'Enfoca la entrada de cobro en efectivo o el botón de registrar.' },
+            { key: 'F8', action: 'Abre el cobro del ticket actual.' },
+            { key: 'Enter', action: 'Dentro del cobro, registra la venta.' },
             { key: 'Esc', action: 'Cierra cualquier panel, modal o diálogo abierto.' },
           ].map((shortcut) => (
             <div

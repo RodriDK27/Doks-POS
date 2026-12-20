@@ -63,7 +63,8 @@ export function PaymentPanel({
     }
   }, [paymentMethod, amountPaidInputRef]);
 
-  // Atajos de teclado en el modal de cobro (Escape, F8, 1-4)
+  // Atajos del cobro: Escape vuelve, Enter cobra, 1-4 cambia el método.
+  // F8 no cobra aquí: dos F8 seguidos registraban la venta sin querer.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -73,9 +74,6 @@ export function PaymentPanel({
       }
       if (e.key === 'F8') {
         e.preventDefault();
-        if (canCheckout && !isSubmitting) {
-          onCheckout();
-        }
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -279,7 +277,7 @@ export function PaymentPanel({
           ) : (
             <>
               <Check className="h-5 w-5" />
-              <span>Registrar Venta [F8]</span>
+              <span>Registrar Venta [Enter]</span>
             </>
           )}
         </Button>
