@@ -16,6 +16,8 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   Wallet,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,6 +28,7 @@ import { Badge } from '@/components/ui/badge';
 import { CustomSelect } from '@/components/CustomSelect';
 import { parseAxiosError } from '@/lib/errorMapper';
 import PinLockGuard from '@/components/PinLockGuard';
+import { ListPagination, usePagination } from '@/components/ListPagination';
 
 interface VaultTransaction {
   id: string;
@@ -61,13 +64,58 @@ interface ProfitReport {
   netProfitRemaining: number;
 }
 
-type PeriodFilter = 'TODAY' | 'WEEK' | 'MONTH' | 'ALL';
+type AnalysisMode = 'DAY' | 'MONTH' | 'YEAR' | 'ALL';
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const toDayValue = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toMonthValue = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+
+/** Inicio (incluido) y fin (excluido) del día, mes o año elegido, en hora local */
+function analysisRange(mode: AnalysisMode, day: string, month: string, year: number): { from: Date; to: Date } | null {
+  if (mode === 'DAY') {
+    const [y, m, d] = day.split('-').map(Number);
+    if (!y || !m || !d) return null;
+    return { from: new Date(y, m - 1, d), to: new Date(y, m - 1, d + 1) };
+  }
+  if (mode === 'MONTH') {
+    const [y, m] = month.split('-').map(Number);
+    if (!y || !m) return null;
+    return { from: new Date(y, m - 1, 1), to: new Date(y, m, 1) };
+  }
+  if (mode === 'YEAR') return { from: new Date(year, 0, 1), to: new Date(year + 1, 0, 1) };
+  return null;
+}
+
+function analysisLabel(mode: AnalysisMode, range: { from: Date } | null): string {
+  if (!range) return 'Todo el historial';
+  if (mode === 'DAY') return range.from.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  if (mode === 'MONTH') return range.from.toLocaleDateString('es-MX', { month: 'long', year: 'numeric' });
+  return String(range.from.getFullYear());
+}
 
 export default function VaultPage() {
   const { data: vaultData, mutate: mutateVault } = useSWR<VaultData>('/vault');
   const { data: transactions = [], isLoading: loadingTx, mutate: mutateTx } = useSWR<VaultTransaction[]>('/vault/transactions');
-  const [analysisPeriod, setAnalysisPeriod] = useState<PeriodFilter>('ALL');
-  const { data: profitReport, isLoading: loadingProfit, mutate: mutateProfit } = useSWR<ProfitReport>(`/vault/profit-report?period=${analysisPeriod}`);
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('ALL');
+  const [analysisDay, setAnalysisDay] = useState(() => toDayValue(new Date()));
+  const [analysisMonth, setAnalysisMonth] = useState(() => toMonthValue(new Date()));
+  const [analysisYear, setAnalysisYear] = useState(() => new Date().getFullYear());
+  const range = analysisRange(analysisMode, analysisDay, analysisMonth, analysisYear);
+  const profitKey = range
+    ? `/vault/profit-report?from=${encodeURIComponent(range.from.toISOString())}&to=${encodeURIComponent(range.to.toISOString())}`
+    : '/vault/profit-report?period=ALL';
+  const { data: profitReport, isLoading: loadingProfit, mutate: mutateProfit } = useSWR<ProfitReport>(profitKey);
+
+  /** ‹ › mueven un día, un mes o un año */
+  const stepAnalysis = (delta: number) => {
+    if (analysisMode === 'DAY' && range) {
+      setAnalysisDay(toDayValue(new Date(range.from.getFullYear(), range.from.getMonth(), range.from.getDate() + delta)));
+    } else if (analysisMode === 'MONTH' && range) {
+      setAnalysisMonth(toMonthValue(new Date(range.from.getFullYear(), range.from.getMonth() + delta, 1)));
+    } else if (analysisMode === 'YEAR') {
+      setAnalysisYear((y) => y + delta);
+    }
+  };
 
   const [selectedTypeFilter, setSelectedTypeFilter] = useState('');
   const [selectedMonthFilter, setSelectedMonthFilter] = useState<string>('ALL');
@@ -192,6 +240,8 @@ export default function VaultPage() {
     }
     return true;
   });
+
+  const txPage = usePagination(filteredTransactions, 25);
 
   const currentBalance = vaultData?.vault.balance ?? 0;
   const metrics = vaultData?.metrics;
@@ -385,29 +435,90 @@ export default function VaultPage() {
               </h2>
             </div>
             
-            {/* Botones de filtro de periodo */}
-            <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-200/50 dark:border-slate-700/50">
-              {[
-                { id: 'TODAY', label: 'Hoy' },
-                { id: 'WEEK', label: 'Últimos 7 Días' },
-                { id: 'MONTH', label: 'Este Mes' },
-                { id: 'ALL', label: 'Histórico Total' },
-              ].map((btn) => (
-                <button
-                  key={btn.id}
-                  type="button"
-                  onClick={() => setAnalysisPeriod(btn.id as PeriodFilter)}
-                  className={`px-3 py-1 text-[10px] font-extrabold rounded-xl transition-all cursor-pointer ${
-                    analysisPeriod === btn.id
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-350 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {btn.label}
-                </button>
-              ))}
+            {/* Periodo: un día, un mes o un año a elegir */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-200/50 dark:border-slate-700/50">
+                {(
+                  [
+                    ['DAY', 'Día'],
+                    ['MONTH', 'Mes'],
+                    ['YEAR', 'Año'],
+                    ['ALL', 'Histórico'],
+                  ] as Array<[AnalysisMode, string]>
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setAnalysisMode(value)}
+                    className={`px-3 py-1 text-[10px] font-extrabold rounded-xl transition-all cursor-pointer ${
+                      analysisMode === value
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-350 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {analysisMode !== 'ALL' && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => stepAnalysis(-1)}
+                    aria-label="Periodo anterior"
+                    className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  {analysisMode === 'DAY' && (
+                    <input
+                      type="date"
+                      value={analysisDay}
+                      onChange={(e) => e.target.value && setAnalysisDay(e.target.value)}
+                      aria-label="Día"
+                      className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-bold text-slate-700 dark:text-slate-200"
+                    />
+                  )}
+                  {analysisMode === 'MONTH' && (
+                    <input
+                      type="month"
+                      value={analysisMonth}
+                      onChange={(e) => e.target.value && setAnalysisMonth(e.target.value)}
+                      aria-label="Mes"
+                      className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-bold text-slate-700 dark:text-slate-200"
+                    />
+                  )}
+                  {analysisMode === 'YEAR' && (
+                    <select
+                      value={analysisYear}
+                      onChange={(e) => setAnalysisYear(Number(e.target.value))}
+                      aria-label="Año"
+                      className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {[...new Set([...availableYears, analysisYear])].sort((a, b) => b - a).map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => stepAnalysis(1)}
+                    aria-label="Periodo siguiente"
+                    className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
+
+          <p className="text-xs font-bold text-slate-500 dark:text-slate-400 first-letter:uppercase -mt-2">
+            {analysisLabel(analysisMode, range)}
+          </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
             <div className="p-3.5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-100 dark:border-slate-800">
@@ -548,7 +659,7 @@ export default function VaultPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredTransactions.map((tx) => {
+                  {txPage.pageItems.map((tx) => {
                     const isPositive = tx.amount > 0;
                     return (
                       <TableRow key={tx.id} className="border-slate-100 dark:border-slate-800/80 hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
@@ -581,6 +692,15 @@ export default function VaultPage() {
                   })}
                 </TableBody>
               </Table>
+              <ListPagination
+                className="pt-3"
+                page={txPage.page}
+                totalPages={txPage.totalPages}
+                pageSize={txPage.pageSize}
+                total={txPage.total}
+                onPageChange={txPage.setPage}
+                onPageSizeChange={txPage.setPageSize}
+              />
             </div>
           )}
         </div>
