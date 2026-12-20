@@ -5,6 +5,7 @@ import useSWR from 'swr';
 import { Clock, DollarSign, Users, Calendar, Award, CheckCircle2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import PinLockGuard from '@/components/PinLockGuard';
+import { ListPagination, usePagination } from '@/components/ListPagination';
 
 interface AttendanceLog {
   id: string;
@@ -39,6 +40,7 @@ interface AttendanceSummaryData {
 
 export default function PayrollPage() {
   const { data, isLoading } = useSWR<AttendanceSummaryData>('/attendance/summary');
+  const logsPage = usePagination(data?.logs ?? [], 25);
 
   return (
     <PinLockGuard>
@@ -162,7 +164,7 @@ export default function PayrollPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data?.logs.map((log) => (
+                {logsPage.pageItems.map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
                     <td className="p-3 font-bold text-slate-800 dark:text-slate-100">{log.user.name}</td>
                     <td className="p-3 text-slate-600 dark:text-slate-300">
@@ -195,6 +197,15 @@ export default function PayrollPage() {
               </tbody>
             </table>
           </div>
+          <ListPagination
+            className="pt-3"
+            page={logsPage.page}
+            totalPages={logsPage.totalPages}
+            pageSize={logsPage.pageSize}
+            total={logsPage.total}
+            onPageChange={logsPage.setPage}
+            onPageSizeChange={logsPage.setPageSize}
+          />
         </div>
       </div>
     </PinLockGuard>

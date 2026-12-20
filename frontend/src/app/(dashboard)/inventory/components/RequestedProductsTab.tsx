@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { CustomSelect } from '@/components/CustomSelect';
 import { useRequestedProducts } from '../hooks/useRequestedProducts';
 import { RequestedProductFormDialog } from './RequestedProductFormDialog';
+import { ListPagination, usePagination } from '@/components/ListPagination';
 
 export function RequestedProductsTab() {
   const {
@@ -31,6 +32,7 @@ export function RequestedProductsTab() {
     handleDelete,
     handleDeleteMany,
   } = useRequestedProducts();
+  const productsPage = usePagination(products, 25);
 
   return (
     <div className="space-y-6">
@@ -94,6 +96,7 @@ export function RequestedProductsTab() {
             Cargando solicitudes de clientes...
           </div>
         ) : products.length > 0 ? (
+          <>
           <Table>
             <TableHeader className="bg-slate-50/50">
               <TableRow className="border-b dark:border-slate-800/60">
@@ -104,7 +107,7 @@ export function RequestedProductsTab() {
               </TableRow>
             </TableHeader>
             <TableBody className="divide-y dark:divide-slate-800/60">
-              {products.map((p) => {
+              {productsPage.pageItems.map((p) => {
                 return (
                   <TableRow
                     key={p.id}
@@ -193,6 +196,16 @@ export function RequestedProductsTab() {
               })}
             </TableBody>
           </Table>
+          <ListPagination
+            className="px-4 py-3 border-t border-slate-100 dark:border-slate-800"
+            page={productsPage.page}
+            totalPages={productsPage.totalPages}
+            pageSize={productsPage.pageSize}
+            total={productsPage.total}
+            onPageChange={productsPage.setPage}
+            onPageSizeChange={productsPage.setPageSize}
+          />
+          </>
         ) : (
           <div className="py-20 text-center text-slate-400 dark:text-slate-500 font-semibold text-xs flex flex-col items-center justify-center gap-2">
             <PackageCheck className="h-10 w-10 text-slate-300 dark:text-slate-700" />

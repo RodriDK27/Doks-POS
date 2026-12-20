@@ -2,6 +2,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { ListPagination, usePagination } from '@/components/ListPagination';
 import { Customer } from '../types';
 
 interface CustomerHistoryDialogProps {
@@ -15,6 +16,7 @@ export function CustomerHistoryDialog({
   onOpenChange,
   historyCustomer,
 }: CustomerHistoryDialogProps) {
+  const txPage = usePagination(historyCustomer?.creditTransactions ?? [], 10);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[550px] rounded-2xl max-h-[90vh] flex flex-col">
@@ -37,7 +39,7 @@ export function CustomerHistoryDialog({
 
             <div className="flex-grow overflow-y-auto pr-1 space-y-3 min-h-0 scrollbar-none">
               {historyCustomer.creditTransactions && historyCustomer.creditTransactions.length > 0 ? (
-                historyCustomer.creditTransactions.map((tx) => (
+                txPage.pageItems.map((tx) => (
                   <div 
                     key={tx.id} 
                     className="border border-slate-100 dark:border-slate-800/80 rounded-xl p-3 flex flex-col gap-2 bg-white dark:bg-slate-900 shadow-[0_2px_8px_rgba(0,0,0,0.01)]"
@@ -103,6 +105,15 @@ export function CustomerHistoryDialog({
                 </div>
               )}
             </div>
+            <ListPagination
+              className="shrink-0"
+              page={txPage.page}
+              totalPages={txPage.totalPages}
+              pageSize={txPage.pageSize}
+              total={txPage.total}
+              onPageChange={txPage.setPage}
+              onPageSizeChange={txPage.setPageSize}
+            />
           </div>
         )}
         <DialogFooter className="pt-2 shrink-0">

@@ -28,6 +28,7 @@ import { useCustomers } from './hooks/useCustomers';
 import { CustomerFormDialog } from './components/CustomerFormDialog';
 import { CustomerDebtDialog } from './components/CustomerDebtDialog';
 import { CustomerHistoryDialog } from './components/CustomerHistoryDialog';
+import { ListPagination, usePagination } from '@/components/ListPagination';
 
 export default function CustomersPage() {
   const {
@@ -68,6 +69,7 @@ export default function CustomersPage() {
     handleOpenDelete,
     handleDeleteSubmit,
   } = useCustomers();
+  const customersPage = usePagination(filteredCustomers, 20);
 
   const { role } = useAuthStore();
 
@@ -176,7 +178,7 @@ export default function CustomersPage() {
             ))}
           </>
         ) : filteredCustomers.length > 0 ? (
-          filteredCustomers.map((customer) => {
+          customersPage.pageItems.map((customer) => {
             const usagePercent = customer.creditLimit > 0 
               ? Math.min(100, (customer.currentDebt / customer.creditLimit) * 100) 
               : 0;
@@ -286,6 +288,18 @@ export default function CustomersPage() {
           </div>
         )}
       </div>
+
+      {!loading && (
+        <ListPagination
+          page={customersPage.page}
+          totalPages={customersPage.totalPages}
+          pageSize={customersPage.pageSize}
+          total={customersPage.total}
+          onPageChange={customersPage.setPage}
+          onPageSizeChange={customersPage.setPageSize}
+          pageSizes={[20, 50, 100]}
+        />
+      )}
 
         {/* DIÁLOGOS Y MODALES COMPONENTIZADOS */}
         <CustomerFormDialog

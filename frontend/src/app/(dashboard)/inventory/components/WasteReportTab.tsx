@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import useSWR from 'swr';
+import { ListPagination, usePagination } from '@/components/ListPagination';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -60,6 +61,7 @@ export function WasteReportTab() {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().substring(0, 7));
 
   const { data, isLoading } = useSWR<WasteReportData>(`/products/waste/report?month=${selectedMonth}`);
+  const movementsPage = usePagination(data?.movements ?? [], 25);
 
 
   const currentYear = new Date().getFullYear();
@@ -131,6 +133,7 @@ export function WasteReportTab() {
             ))}
           </div>
         ) : data?.movements && data.movements.length > 0 ? (
+          <>
           <Table>
             <TableHeader className="bg-slate-50/50 dark:bg-slate-900/50">
               <TableRow>
@@ -143,7 +146,7 @@ export function WasteReportTab() {
               </TableRow>
             </TableHeader>
             <TableBody className="divide-y">
-              {data.movements.map((mov) => {
+              {movementsPage.pageItems.map((mov) => {
                 const badgeInfo = typeBadges[mov.type] || {
                   label: mov.type,
                   class: 'bg-slate-100 text-slate-700',
@@ -196,6 +199,16 @@ export function WasteReportTab() {
               })}
             </TableBody>
           </Table>
+          <ListPagination
+            className="px-4 py-3 border-t border-slate-100 dark:border-slate-800"
+            page={movementsPage.page}
+            totalPages={movementsPage.totalPages}
+            pageSize={movementsPage.pageSize}
+            total={movementsPage.total}
+            onPageChange={movementsPage.setPage}
+            onPageSizeChange={movementsPage.setPageSize}
+          />
+          </>
         ) : (
           <div className="py-16 text-center text-slate-400 text-xs">
             No se han registrado mermas o consumos en el periodo seleccionado.
