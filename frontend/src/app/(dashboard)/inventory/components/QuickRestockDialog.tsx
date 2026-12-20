@@ -4,13 +4,16 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { toast } from 'sonner';
 import useSWR, { mutate } from 'swr';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { Barcode, Camera, CameraOff, Loader2, Minus, PackagePlus, Plus, Search, Tag, Trash2, X, Zap } from 'lucide-react';
+import { AlertCircle, Barcode, Camera, CameraOff, Landmark, Loader2, Minus, PackagePlus, Plus, Search, Tag, Trash2, Truck, Wallet, X, Zap } from 'lucide-react';
 import api from '@/lib/api';
 import { parseAxiosError } from '@/lib/errorMapper';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/store/useAuthStore';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { CustomSelect } from '@/components/CustomSelect';
 import { ProductImage } from '@/components/ProductImage';
-import { Category, Product } from '../types';
+import { Category, Product, Supplier } from '../types';
+import type { RestockUpdate } from '../hooks/useAdvancedEditor';
 import { ProductFormDialog, ProductFormValues } from './ProductFormDialog';
 
 /** El servidor acepta hasta 250 productos por petición */
@@ -23,23 +26,58 @@ const CAMERA_VIEWPORT_ID = 'quick-restock-camera';
 interface RestockItem {
   product: Product;
   quantity: string;
+  /** Precio de compra y de venta: arrancan con los del catálogo y se pueden cambiar aquí mismo */
+  cost: string;
+  price: string;
 }
+
+interface PendingTicket {
+  id: string;
+  amount: number;
+  notes?: string | null;
+  status?: string;
+  supplier: { id: string; name: string };
+}
+
+interface PurchaseResponse {
+  items: Array<{ product: { id: string; stock: number; purchasePrice: number; sellPrice: number } }>;
+}
+
+type PaymentSource = 'CAJA_GRANDE' | 'CAJA_CHICA';
 
 interface QuickRestockDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Stock final que devolvió el servidor (p. ej. para reflejarlo en la tabla de inventario) */
-  onRestocked?: (updates: Array<{ id: string; stock: number }>) => void;
+  /** Abre con el pago al proveedor activado (p. ej. con F7) */
+  withPaymentOnOpen?: boolean;
+  /** Existencia y precios que quedaron en el servidor (p. ej. para reflejarlos en la tabla de inventario) */
+  onRestocked?: (updates: RestockUpdate[]) => void;
   onProductCreated?: (product: Product) => void;
 }
 
 const normalize = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const formatQty = (n: number) => n.toLocaleString('es-MX', { maximumFractionDigits: 3 });
 
+/** Número capturado (cantidad o precio): vacío o negativo no es válido; 0 sí */
 function parseQuantity(value: string): number | null {
-  const n = Number(value.replace(',', '.').trim());
-  return Number.isFinite(n) && n > 0 ? n : null;
+  const text = value.replace(',', '.').trim();
+  if (!text) return null;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
+
+const roundMoney = (n: number) => Math.round(n * 100) / 100;
+const money = (n: number) => `$${n.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const PAYMENT_REFRESH_KEYS = [
+  '/purchases',
+  '/suppliers',
+  '/suppliers/pending-tickets/active',
+  '/suppliers/pending-tickets/history',
+  '/register/active',
+  '/register',
+  '/vault',
+  '/reports',
+];
 
 const ALL_CATEGORIES = '__all';
 const NO_CATEGORY = '__none';
@@ -173,11 +211,14 @@ function CategoryFilter({ value, categories, onChange }: { value: string; catego
 }
 
 /**
- * Agregado rápido: cuando llega un proveedor se buscan o escanean los productos, se ajusta la cantidad
- * de cada uno en la lista y al final se suma todo al inventario en una sola petición.
+ * Llegó mercancía: cuando llega un proveedor se buscan o escanean los productos, se ajusta la cantidad y,
+ * si cambiaron, sus precios de compra y venta; al final se suma todo al inventario de una vez.
+ * Si se activa el pago, la misma captura registra la salida de dinero al proveedor.
  * La lista se conserva al cerrar el modal, hasta que se agrega o se vacía.
  */
-export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductCreated }: QuickRestockDialogProps) {
+export function QuickRestockDialog({ open, onOpenChange, withPaymentOnOpen = false, onRestocked, onProductCreated }: QuickRestockDialogProps) {
+  // El cajero puede pagar a un proveedor pero no sumar existencia sin pago ni dar de alta productos
+  const canManage = useAuthStore((s) => s.role === 'ADMIN' || s.role === 'GERENTE');
   // Mismas llaves que usan Inventario y el punto de venta: SWR comparte la caché
   const { data: catalog } = useSWR<Product[]>('/products');
   const { data: categoryList } = useSWR<Category[]>('/categories');
@@ -231,7 +272,12 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
     (product: Product) => {
       setItems((prev) => {
         const existing = prev.find((i) => i.product.id === product.id);
-        if (!existing) return [{ product, quantity: '1' }, ...prev];
+        if (!existing) {
+          return [
+            { product, quantity: '1', cost: String(roundMoney(product.purchasePrice ?? 0)), price: String(roundMoney(product.sellPrice ?? 0)) },
+            ...prev,
+          ];
+        }
         // Cada lectura del mismo producto suma uno y lo sube al inicio de la lista
         const next = String((parseQuantity(existing.quantity) ?? 0) + 1);
         return [{ ...existing, quantity: next }, ...prev.filter((i) => i !== existing)];
@@ -243,14 +289,15 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
     [focusSearch]
   );
 
-  const setQuantity = (id: string, quantity: string) =>
-    setItems((prev) => prev.map((i) => (i.product.id === id ? { ...i, quantity } : i)));
+  const updateItem = (id: string, patch: Partial<Pick<RestockItem, 'quantity' | 'cost' | 'price'>>) =>
+    setItems((prev) => prev.map((i) => (i.product.id === id ? { ...i, ...patch } : i)));
 
+  // Con 0 solo se cambian los precios (no se suma existencia)
   const stepQuantity = (id: string, delta: number) =>
     setItems((prev) =>
       prev.map((i) => {
         if (i.product.id !== id) return i;
-        const next = Math.max(1, (parseQuantity(i.quantity) ?? 0) + delta);
+        const next = Math.max(0, (parseQuantity(i.quantity) ?? 0) + delta);
         return { ...i, quantity: String(next) };
       })
     );
@@ -267,10 +314,14 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
         return;
       }
       setSearch('');
+      if (!canManage) {
+        toast.error(`El código ${code} no está registrado.`);
+        return;
+      }
       setNewProduct({ barcode: code });
       toast.info(`El código ${code} no está registrado. Captura el producto nuevo.`);
     },
-    [productByCode, addProduct]
+    [productByCode, addProduct, canManage]
   );
 
   const handleSearchEnter = () => {
@@ -369,40 +420,211 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
     }
   };
 
+  // ─── Pago al proveedor ───
+  const [withPayment, setWithPayment] = useState(withPaymentOnOpen || !canManage);
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (open && (withPaymentOnOpen || !canManage)) setWithPayment(true);
+  }
+  const [supplierId, setSupplierId] = useState('');
+  const [paymentSource, setPaymentSource] = useState<PaymentSource>('CAJA_GRANDE');
+  // Mientras no se escriba, el monto es lo que cuesta lo capturado
+  const [amountInput, setAmountInput] = useState<string | null>(null);
+  const [notes, setNotes] = useState('');
+  const [settleTicketId, setSettleTicketId] = useState<string | null>(null);
+
+  const { data: suppliers } = useSWR<Supplier[]>(open && withPayment ? '/suppliers' : null);
+  const { data: pendingTickets } = useSWR<PendingTicket[]>(open && withPayment ? '/suppliers/pending-tickets/active' : null);
+  const { data: vaultData } = useSWR<{ vault?: { balance: number } }>(open && withPayment ? '/vault' : null);
+  const { data: registerData } = useSWR<{ status?: string } | null>(open && withPayment ? '/register/active' : null);
+  const vaultBalance = vaultData?.vault?.balance ?? 0;
+  const isRegisterOpen = registerData?.status === 'ABIERTO';
+
+  const supplierOptions = useMemo(
+    () => (suppliers ?? []).filter((sup) => sup.isActive !== false).map((sup) => ({ value: sup.id, label: sup.name })),
+    [suppliers]
+  );
+  const supplierTicket = useMemo(
+    () => pendingTickets?.find((t) => t.supplier.id === supplierId && (t.status === 'PENDING' || !t.status)) ?? null,
+    [pendingTickets, supplierId]
+  );
+
+  const chooseSupplier = (id: string) => {
+    setSupplierId(id);
+    setSettleTicketId(null);
+  };
+
+  const applyTicket = (ticket: PendingTicket) => {
+    setAmountInput(String(ticket.amount));
+    setSettleTicketId(ticket.id);
+    if (ticket.notes && !notes.trim()) setNotes(`Liquidación ticket: ${ticket.notes}`);
+  };
+
+  const resetPayment = () => {
+    setSupplierId('');
+    setAmountInput(null);
+    setNotes('');
+    setSettleTicketId(null);
+    setWithPayment(withPaymentOnOpen || !canManage);
+  };
+
   // ─── Agregar todo ───
-  const invalidCount = items.filter((i) => parseQuantity(i.quantity) === null).length;
-  const totalUnits = items.reduce((sum, i) => sum + (parseQuantity(i.quantity) ?? 0), 0);
+  const parsed = items.map((item) => {
+    const quantity = parseQuantity(item.quantity);
+    const cost = parseQuantity(item.cost);
+    const price = parseQuantity(item.price);
+    const costChanged = cost !== null && Math.abs(cost - roundMoney(item.product.purchasePrice ?? 0)) >= 0.005;
+    const priceChanged = price !== null && Math.abs(price - roundMoney(item.product.sellPrice ?? 0)) >= 0.005;
+    // Sin el permiso de inventario, cada renglón tiene que traer mercancía (va dentro de la compra)
+    const valid = quantity !== null && cost !== null && price !== null && (canManage || quantity > 0);
+    return { item, quantity: quantity ?? 0, cost: cost ?? 0, price: price ?? 0, costChanged, priceChanged, valid };
+  });
+  const invalidCount = parsed.filter((p) => !p.valid).length;
+  const arrivals = parsed.filter((p) => p.valid && p.quantity > 0);
+  const priceOnly = parsed.filter((p) => p.valid && p.quantity === 0 && (p.costChanged || p.priceChanged));
+  const totalUnits = arrivals.reduce((sum, p) => sum + p.quantity, 0);
+  const itemsCost = roundMoney(arrivals.reduce((sum, p) => sum + p.quantity * p.cost, 0));
+  const amountText = amountInput ?? (itemsCost > 0 ? String(itemsCost) : '');
+  const amount = parseQuantity(amountText) ?? 0;
+
+  const paymentError = !withPayment
+    ? null
+    : !supplierId
+      ? 'Elige el proveedor'
+      : amount <= 0
+        ? 'Escribe el monto pagado'
+        : paymentSource === 'CAJA_CHICA' && !isRegisterOpen
+          ? 'La caja chica no tiene turno abierto'
+          : paymentSource === 'CAJA_GRANDE' && vaultData && amount > vaultBalance
+            ? `Saldo insuficiente en caja grande (${money(vaultBalance)})`
+            : null;
+  const hasWork = withPayment ? true : arrivals.length + priceOnly.length > 0;
+  const canSubmit = hasWork && invalidCount === 0 && !paymentError && !isSubmitting;
+
+  const restockLines = (lines: typeof parsed) =>
+    lines.map((p) => ({
+      productId: p.item.product.id,
+      quantity: p.quantity,
+      ...(p.costChanged ? { purchasePrice: p.cost } : {}),
+      ...(p.priceChanged ? { sellPrice: p.price } : {}),
+    }));
+
+  /** Suma al inventario sin pago (agregado rápido) en tandas; devuelve lo que ya quedó guardado */
+  const sendRestock = async (lines: typeof parsed, saved: RestockUpdate[]) => {
+    for (let start = 0; start < lines.length; start += RESTOCK_BATCH) {
+      const batch = lines.slice(start, start + RESTOCK_BATCH);
+      const { data } = await api.post<{ updated: Array<{ id: string; stock: number }> }>('/products/restock', {
+        items: restockLines(batch),
+      });
+      const sentById = new Map(batch.map((p) => [p.item.product.id, p]));
+      saved.push(
+        ...data.updated.map((u) => {
+          const sent = sentById.get(u.id);
+          return {
+            ...u,
+            ...(sent?.costChanged ? { purchasePrice: sent.cost } : {}),
+            ...(sent?.priceChanged ? { sellPrice: sent.price } : {}),
+          };
+        })
+      );
+    }
+  };
+
+  const finish = () => {
+    setItems([]);
+    setLastAddedId(null);
+    setCameraOn(false);
+    resetPayment();
+    onOpenChange(false);
+  };
 
   const handleSubmit = async () => {
-    if (!items.length || invalidCount) return;
+    if (!canSubmit) return;
     setIsSubmitting(true);
-    const updates: Array<{ id: string; stock: number }> = [];
+    const saved: RestockUpdate[] = [];
+    let paid = false;
     try {
-      for (let start = 0; start < items.length; start += RESTOCK_BATCH) {
-        const batch = items.slice(start, start + RESTOCK_BATCH);
-        const { data } = await api.post<{ updated: Array<{ id: string; stock: number }> }>('/products/restock', {
-          items: batch.map((i) => ({ productId: i.product.id, quantity: parseQuantity(i.quantity)! })),
+      if (withPayment) {
+        const { data } = await api.post<PurchaseResponse>('/purchases', {
+          supplierId,
+          paymentSource,
+          payFromRegister: paymentSource === 'CAJA_CHICA',
+          total: amount,
+          notes: notes.trim() || undefined,
+          settleTicketId: settleTicketId || undefined,
+          items: arrivals.length
+            ? arrivals.map((p) => ({
+                productId: p.item.product.id,
+                quantity: p.quantity,
+                costPrice: p.cost,
+                ...(p.priceChanged ? { sellPrice: p.price } : {}),
+              }))
+            : undefined,
         });
-        updates.push(...data.updated);
+        paid = true;
+        saved.push(
+          ...(data.items ?? []).map(({ product }) => ({
+            id: product.id,
+            stock: product.stock,
+            purchasePrice: product.purchasePrice,
+            sellPrice: product.sellPrice,
+          }))
+        );
+        if (priceOnly.length) await sendRestock(priceOnly, saved);
+      } else {
+        await sendRestock([...arrivals, ...priceOnly], saved);
       }
-      toast.success(`Se agregaron ${formatQty(totalUnits)} unidad(es) de ${items.length} producto(s) al inventario.`);
-      setItems([]);
-      setLastAddedId(null);
-      setCameraOn(false);
-      onOpenChange(false);
+
+      const supplierName = supplierOptions.find((o) => o.value === supplierId)?.label ?? 'proveedor';
+      if (withPayment) {
+        toast.success(
+          arrivals.length
+            ? `Pago de ${money(amount)} a ${supplierName} y ${formatQty(totalUnits)} unidad(es) sumadas al inventario.`
+            : `Pago de ${money(amount)} registrado a ${supplierName}.`
+        );
+      } else {
+        toast.success(
+          arrivals.length
+            ? `Se agregaron ${formatQty(totalUnits)} unidad(es) de ${arrivals.length} producto(s) al inventario.`
+            : `Se actualizaron los precios de ${priceOnly.length} producto(s).`
+        );
+      }
+      finish();
     } catch (error) {
-      // Las tandas que ya entraron se quitan de la lista para no sumarlas dos veces
-      const saved = new Set(updates.map((u) => u.id));
-      setItems((prev) => prev.filter((i) => !saved.has(i.product.id)));
-      toast.error(parseAxiosError(error, 'No se pudo agregar al inventario.'));
-    } finally {
-      if (updates.length) {
-        onRestocked?.(updates);
-        void mutate('/products');
+      if (paid) {
+        // El pago y la mercancía ya entraron: solo quedan en la lista los cambios de precio que fallaron
+        const savedIds = new Set(saved.map((u) => u.id));
+        setItems((prev) => prev.filter((i) => !savedIds.has(i.product.id) && priceOnly.some((p) => p.item.product.id === i.product.id)));
+        resetPayment();
+        setWithPayment(false);
+        toast.error(parseAxiosError(error, 'El pago quedó registrado, pero no se pudieron cambiar algunos precios.'));
+      } else {
+        // Las tandas que ya entraron se quitan de la lista para no sumarlas dos veces
+        const savedIds = new Set(saved.map((u) => u.id));
+        setItems((prev) => prev.filter((i) => !savedIds.has(i.product.id)));
+        toast.error(parseAxiosError(error, withPayment ? 'No se pudo registrar el pago al proveedor.' : 'No se pudo agregar al inventario.'));
       }
+    } finally {
+      if (saved.length) onRestocked?.(saved);
+      if (saved.length || paid) void mutate('/products');
+      if (paid) await Promise.allSettled(PAYMENT_REFRESH_KEYS.map((key) => mutate(key)));
       setIsSubmitting(false);
     }
   };
+
+  // F7 dentro del modal prende o apaga el pago al proveedor
+  useEffect(() => {
+    if (!open || !canManage) return;
+    const togglePayment = (e: KeyboardEvent) => {
+      if (e.key !== 'F7') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setWithPayment((v) => !v);
+    };
+    window.addEventListener('keydown', togglePayment, true);
+    return () => window.removeEventListener('keydown', togglePayment, true);
+  }, [open, canManage]);
 
   // Aviso del navegador si se intenta salir con productos en la lista
   useEffect(() => {
@@ -443,10 +665,10 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
       >
         <DialogHeader className="px-4 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800">
           <DialogTitle className="font-black text-base text-slate-800 dark:text-slate-100 flex items-center gap-2">
-            <Zap className="h-4 w-4 text-amber-500" /> Agregado rápido
+            <Zap className="h-4 w-4 text-amber-500" /> Llegó mercancía
           </DialogTitle>
           <DialogDescription className="text-xs text-slate-400">
-            Escanea o busca lo que llegó, ajusta las cantidades y agrégalo todo al inventario de una vez.
+            Escanea o busca lo que llegó, ajusta cantidades y precios y, si lo pagaste, registra el pago al proveedor.
           </DialogDescription>
         </DialogHeader>
 
@@ -486,15 +708,17 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
               >
                 {cameraOn ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
               </button>
-              <button
-                type="button"
-                onClick={() => setNewProduct({})}
-                title="Registrar un producto nuevo"
-                className="h-10 px-3 shrink-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
-              >
-                <PackagePlus className="h-4 w-4" />
-                <span className="hidden sm:inline">Nuevo</span>
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => setNewProduct({})}
+                  title="Registrar un producto nuevo"
+                  className="h-10 px-3 shrink-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-black text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <PackagePlus className="h-4 w-4" />
+                  <span className="hidden sm:inline">Nuevo</span>
+                </button>
+              )}
             </div>
 
             <CategoryFilter value={category} categories={categories} onChange={setCategory} />
@@ -514,7 +738,7 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
               {results.total === 0 ? (
                 <div className="p-6 text-center space-y-3">
                   <p className="text-xs font-bold text-slate-400">Ningún producto coincide.</p>
-                  {search.trim() && (
+                  {search.trim() && canManage && (
                     <button
                       type="button"
                       onClick={() => {
@@ -599,86 +823,135 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
                   <Barcode className="h-8 w-8" />
                   <p className="text-xs font-bold">Escanea o toca un producto para agregarlo a la lista.</p>
                   <p className="text-[11px] font-semibold">Leer el mismo código otra vez suma uno más.</p>
+                  {withPayment && <p className="text-[11px] font-semibold">Si solo vas a pagar, deja la lista vacía y captura el pago abajo.</p>}
                 </div>
               ) : (
                 <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {items.map(({ product, quantity }) => {
+                  {parsed.map(({ item: { product, quantity, cost, price }, quantity: qtyValue, cost: costValue, price: priceValue, valid }) => {
                     const qty = parseQuantity(quantity);
                     const stock = productById.get(product.id)?.stock ?? product.stock;
+                    const profit = priceValue - costValue;
+                    const fieldLabel = 'block mb-1 text-[10px] font-black uppercase tracking-wider text-slate-400';
+                    const handleEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        focusSearch();
+                      }
+                    };
+                    const priceInput = (value: string, field: 'cost' | 'price', label: string) => (
+                      <label className="min-w-0">
+                        <span className={fieldLabel}>{label}</span>
+                        <span className="relative block">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">$</span>
+                          <input
+                            value={value}
+                            onChange={(e) => updateItem(product.id, { [field]: e.target.value })}
+                            onFocus={(e) => e.target.select()}
+                            onKeyDown={handleEnter}
+                            inputMode="decimal"
+                            enterKeyHint="done"
+                            disabled={isSubmitting}
+                            aria-label={`${label} de ${product.name}`}
+                            className={cn(
+                              'h-9 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-6 pr-2 text-right text-sm font-black tabular-nums outline-none focus:ring-2 focus:ring-indigo-500',
+                              parseQuantity(value) === null && 'bg-rose-50 dark:bg-rose-950/40 text-rose-600'
+                            )}
+                          />
+                        </span>
+                      </label>
+                    );
                     return (
                       <li
                         key={product.id}
                         className={cn(
-                          'flex items-center gap-2.5 px-3 py-2',
-                          product.id === lastAddedId && 'bg-emerald-50/70 dark:bg-emerald-950/20'
+                          'px-3 py-2.5 space-y-2',
+                          product.id === lastAddedId && 'bg-emerald-50/70 dark:bg-emerald-950/20',
+                          !valid && 'bg-rose-50/60 dark:bg-rose-950/20'
                         )}
                       >
-                        <ProductImage
-                          imageUrl={productById.get(product.id)?.imageUrl ?? product.imageUrl}
-                          className="h-10 w-10 shrink-0 rounded-lg border border-slate-100 dark:border-slate-800"
-                          iconClassName="h-4 w-4"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{product.name}</p>
-                          <p className="text-[10px] font-semibold text-slate-400 tabular-nums">
-                            Hay {formatQty(stock)}
-                            {qty !== null && (
-                              <>
-                                {' → '}
-                                <span className="text-emerald-600 dark:text-emerald-400 font-black">
-                                  {formatQty(stock + qty)}
-                                </span>
-                              </>
-                            )}
-                          </p>
-                        </div>
-                        <div className="flex items-center shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => stepQuantity(product.id, -1)}
-                            disabled={isSubmitting}
-                            aria-label="Uno menos"
-                            className="h-9 w-9 rounded-l-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                          >
-                            <Minus className="h-3.5 w-3.5" />
-                          </button>
-                          <input
-                            value={quantity}
-                            onChange={(e) => setQuantity(product.id, e.target.value)}
-                            onFocus={(e) => e.target.select()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                focusSearch();
-                              }
-                            }}
-                            inputMode="decimal"
-                            enterKeyHint="done"
-                            aria-label={`Cantidad de ${product.name}`}
-                            className={cn(
-                              'h-9 w-16 border-y border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-center text-sm font-black tabular-nums outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500',
-                              qty === null && 'bg-rose-50 dark:bg-rose-950/40 text-rose-600'
-                            )}
+                        {/* PRODUCTO: FOTO, NOMBRE, EXISTENCIA Y GANANCIA */}
+                        <div className="flex items-center gap-2.5">
+                          <ProductImage
+                            imageUrl={productById.get(product.id)?.imageUrl ?? product.imageUrl}
+                            className="h-10 w-10 shrink-0 rounded-lg border border-slate-100 dark:border-slate-800"
+                            iconClassName="h-4 w-4"
                           />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">{product.name}</p>
+                            <p className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                              Hay {formatQty(stock)}
+                              {qty !== null && qty > 0 && (
+                                <>
+                                  {' → '}
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-black">{formatQty(stock + qty)}</span>
+                                </>
+                              )}
+                              {qty === 0 && <span className="text-amber-600 dark:text-amber-400 font-bold"> · solo precios</span>}
+                            </p>
+                          </div>
+                          <span
+                            className={cn(
+                              'shrink-0 rounded-lg px-2 py-1 text-[10px] font-black tabular-nums',
+                              profit < 0
+                                ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400'
+                                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
+                            )}
+                            title="Ganancia por unidad"
+                          >
+                            Gana {money(profit)}
+                          </span>
                           <button
                             type="button"
-                            onClick={() => stepQuantity(product.id, 1)}
+                            onClick={() => removeItem(product.id)}
                             disabled={isSubmitting}
-                            aria-label="Uno más"
-                            className="h-9 w-9 rounded-r-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                            title="Quitar de la lista"
+                            className="h-8 w-8 shrink-0 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer disabled:opacity-50"
                           >
-                            <Plus className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => removeItem(product.id)}
-                          disabled={isSubmitting}
-                          title="Quitar de la lista"
-                          className="h-9 w-9 shrink-0 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer disabled:opacity-50"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+
+                        {/* CANTIDAD Y PRECIOS, ALINEADOS CON EL NOMBRE */}
+                        <div className="grid grid-cols-[minmax(7.5rem,1.2fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2 sm:pl-12.5">
+                          <div className="min-w-0">
+                            <span className={fieldLabel}>Llegaron</span>
+                            <div className="flex items-center">
+                              <button
+                                type="button"
+                                onClick={() => stepQuantity(product.id, -1)}
+                                disabled={isSubmitting}
+                                aria-label="Uno menos"
+                                className="h-9 w-9 shrink-0 rounded-l-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                              </button>
+                              <input
+                                value={quantity}
+                                onChange={(e) => updateItem(product.id, { quantity: e.target.value })}
+                                onFocus={(e) => e.target.select()}
+                                onKeyDown={handleEnter}
+                                inputMode="decimal"
+                                enterKeyHint="done"
+                                aria-label={`Cantidad de ${product.name}`}
+                                className={cn(
+                                  'h-9 w-full min-w-0 border-y border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-center text-sm font-black tabular-nums outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500',
+                                  (qty === null || (!canManage && qtyValue === 0)) && 'bg-rose-50 dark:bg-rose-950/40 text-rose-600'
+                                )}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => stepQuantity(product.id, 1)}
+                                disabled={isSubmitting}
+                                aria-label="Uno más"
+                                className="h-9 w-9 shrink-0 rounded-r-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          {priceInput(cost, 'cost', 'P. compra')}
+                          {priceInput(price, 'price', 'P. venta')}
+                        </div>
                       </li>
                     );
                   })}
@@ -686,12 +959,124 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
               )}
             </div>
 
+            {/* PAGO AL PROVEEDOR (OPCIONAL) */}
+            <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 px-3 py-2.5 space-y-2">
+              <label className={cn('flex items-center gap-2', canManage ? 'cursor-pointer' : 'cursor-default')}>
+                <input
+                  type="checkbox"
+                  checked={withPayment}
+                  onChange={(e) => setWithPayment(e.target.checked)}
+                  disabled={!canManage || isSubmitting}
+                  className="h-4 w-4 accent-emerald-600 cursor-pointer disabled:cursor-default"
+                />
+                <Truck className="h-4 w-4 text-emerald-600" />
+                <span className="text-xs font-black text-slate-700 dark:text-slate-200">Registrar pago al proveedor</span>
+                <kbd className="ml-auto text-[9px] px-1 py-0.5 bg-slate-100 dark:bg-slate-800 rounded font-mono font-black text-slate-500">F7</kbd>
+              </label>
+
+              {withPayment && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 animate-in fade-in duration-150">
+                  <CustomSelect
+                    className="h-10"
+                    menuPlacement="top"
+                    value={supplierId}
+                    onChange={chooseSupplier}
+                    placeholder="Elige el proveedor…"
+                    options={supplierOptions}
+                  />
+                  <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 dark:border-slate-800 p-0.5">
+                    {(
+                      [
+                        ['CAJA_GRANDE', 'Caja grande', Landmark, `${money(vaultBalance)} disp.`],
+                        ['CAJA_CHICA', 'Caja chica', Wallet, isRegisterOpen ? 'Turno abierto' : 'Sin turno'],
+                      ] as const
+                    ).map(([value, label, Icon, hint]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setPaymentSource(value)}
+                        className={cn(
+                          'rounded-lg px-2 py-1 flex flex-col items-center justify-center cursor-pointer leading-tight',
+                          paymentSource === value
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        )}
+                      >
+                        <span className="flex items-center gap-1 text-[11px] font-black">
+                          <Icon className="h-3.5 w-3.5" /> {label}
+                        </span>
+                        <span className={cn('text-[9px] font-semibold', paymentSource === value ? 'text-white/80' : 'text-slate-400')}>{hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-black text-emerald-600">$</span>
+                    <input
+                      value={amountText}
+                      onChange={(e) => setAmountInput(e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      inputMode="decimal"
+                      placeholder="Monto pagado"
+                      aria-label="Monto pagado al proveedor"
+                      className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-7 pr-3 text-sm font-black tabular-nums outline-none focus:ring-2 focus:ring-emerald-500/30"
+                    />
+                    {amountInput !== null && itemsCost > 0 && Math.abs(amount - itemsCost) >= 0.005 && (
+                      <button
+                        type="button"
+                        onClick={() => setAmountInput(null)}
+                        title="Usar lo que cuesta la mercancía capturada"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                      >
+                        Usar {money(itemsCost)}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Folio o nota (opcional)"
+                    className="h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold outline-none focus:ring-2 focus:ring-emerald-500/30"
+                  />
+                  {supplierTicket && (
+                    <div className="sm:col-span-2 flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5">
+                      <span className="text-[11px] font-bold text-amber-800 dark:text-amber-200 truncate">
+                        Ticket pendiente de {money(supplierTicket.amount)}
+                        {supplierTicket.notes ? ` · ${supplierTicket.notes}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyTicket(supplierTicket)}
+                        className={cn(
+                          'h-7 px-2.5 shrink-0 rounded-lg text-[11px] font-black cursor-pointer',
+                          settleTicketId === supplierTicket.id
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-amber-500/20 text-amber-800 dark:text-amber-200 hover:bg-amber-500/30'
+                        )}
+                      >
+                        {settleTicketId === supplierTicket.id ? 'Se liquida' : 'Liquidar ticket'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="flex items-center gap-2 p-3 border-t border-slate-100 dark:border-slate-800">
               <p className="flex-1 min-w-0 text-[11px] font-semibold text-slate-500">
                 {invalidCount > 0 ? (
-                  <span className="text-rose-600 font-bold">{invalidCount} cantidad(es) no válidas</span>
+                  <span className="text-rose-600 font-bold">
+                    {invalidCount} renglón(es) con datos no válidos{!canManage ? ' (la cantidad debe ser mayor a 0)' : ''}
+                  </span>
+                ) : paymentError && (items.length > 0 || supplierId || amountInput !== null) ? (
+                  <span className="text-amber-600 font-bold flex items-center gap-1">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" /> {paymentError}
+                  </span>
                 ) : (
-                  items.length > 0 && <>Total: {formatQty(totalUnits)} unidad(es)</>
+                  items.length > 0 && (
+                    <>
+                      {formatQty(totalUnits)} unidad(es) · costo {money(itemsCost)}
+                    </>
+                  )
                 )}
               </p>
               <button
@@ -705,11 +1090,11 @@ export function QuickRestockDialog({ open, onOpenChange, onRestocked, onProductC
               <button
                 type="button"
                 onClick={() => void handleSubmit()}
-                disabled={items.length === 0 || invalidCount > 0 || isSubmitting}
+                disabled={!canSubmit}
                 className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:shadow-none disabled:cursor-not-allowed whitespace-nowrap"
               >
-                {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <PackagePlus className="h-4 w-4" />}
-                Agregar al inventario{items.length ? ` (${items.length})` : ''}
+                {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : withPayment ? <Truck className="h-4 w-4" /> : <PackagePlus className="h-4 w-4" />}
+                {withPayment ? `Pagar ${amount > 0 ? money(amount) : ''}`.trim() : `Agregar al inventario${items.length ? ` (${items.length})` : ''}`}
               </button>
             </div>
           </section>

@@ -8,6 +8,14 @@ import { Category, Product } from '../types';
 import { FAVORITES_KEY_PREFIX } from '../../pos/hooks/useFavoriteToggle';
 
 /** Columnas editables, en el orden en que se pegan desde Excel (los otros códigos al final para no mover las demás) */
+/** Existencia y precios que quedaron en el servidor después de un agregado rápido o una compra */
+export interface RestockUpdate {
+  id: string;
+  stock: number;
+  purchasePrice?: number;
+  sellPrice?: number;
+}
+
 export const EDITABLE_COLUMNS = ['name', 'unitType', 'barcode', 'purchasePrice', 'sellPrice', 'stock', 'category', 'extraBarcodes'] as const;
 export type EditableColumn = (typeof EDITABLE_COLUMNS)[number];
 
@@ -234,17 +242,43 @@ export function useAdvancedEditor() {
   }, [products]);
 
   /**
-   * Refleja en la tabla el stock que devolvió el servidor (agregado rápido). Si el stock de la fila
+   * Refleja en la tabla la existencia y los precios que devolvió el servidor (llegó mercancía). Si la celda
    * se estaba editando sin guardar, se respeta lo capturado y solo se mueve el valor de referencia.
    */
-  const applyStock = useCallback((updates: Array<{ id: string; stock: number }>) => {
-    const stockById = new Map(updates.map((u) => [u.id, String(u.stock)]));
+  const applyStock = useCallback((updates: RestockUpdate[]) => {
+    const byId = new Map(updates.map((u) => [u.id, u]));
+    const merge = (current: string, original: string, next: number | undefined) => {
+      if (next === undefined) return { value: current, original };
+      const value = String(next);
+      return { value: current.trim() !== original.trim() ? current : value, original: value };
+    };
     setRows((prev) =>
       prev.map((r) => {
-        const stock = r.id ? stockById.get(r.id) : undefined;
-        if (stock === undefined || !r.original) return r;
-        const editing = r.stock.trim() !== r.original.stock.trim();
-        return { ...r, stock: editing ? r.stock : stock, original: { ...r.original, stock } };
+        const update = r.id ? byId.get(r.id) : undefined;
+        if (!update || !r.original) return r;
+        const stock = merge(r.stock, r.original.stock, update.stock);
+        const purchasePrice = merge(r.purchasePrice, r.original.purchasePrice, update.purchasePrice);
+        const sellPrice = merge(r.sellPrice, r.original.sellPrice, update.sellPrice);
+        return {
+          ...r,
+          stock: stock.value,
+          purchasePrice: purchasePrice.value,
+          sellPrice: sellPrice.value,
+          original: { ...r.original, stock: stock.original, purchasePrice: purchasePrice.original, sellPrice: sellPrice.original },
+        };
+      })
+    );
+  }, []);
+
+  /** Código de barras que se le asignó a un producto fuera de la tabla (etiquetas): sin esto, guardar lo borraría */
+  const applyBarcodes = useCallback((updates: Array<{ id: string; barcode: string }>) => {
+    const byId = new Map(updates.map((u) => [u.id, u.barcode]));
+    setRows((prev) =>
+      prev.map((r) => {
+        const barcode = r.id ? byId.get(r.id) : undefined;
+        if (barcode === undefined || !r.original) return r;
+        const editing = r.barcode.trim() !== r.original.barcode.trim();
+        return { ...r, barcode: editing ? r.barcode : barcode, original: { ...r.original, barcode } };
       })
     );
   }, []);
@@ -305,6 +339,53 @@ export function useAdvancedEditor() {
       });
       return next;
     });
+  }, []);
+
+  /**
+   * Carga filas leídas de un Excel: si el código de barras (o uno de los otros códigos) o el nombre ya
+   * existen, actualiza ese producto; si no, agrega una fila nueva. Las celdas vacías no borran lo que hay.
+   * Nada se guarda hasta presionar Guardar.
+   */
+  const importRows = useCallback((records: Array<Partial<Record<EditableColumn, string>>>) => {
+    const next = [...rowsRef.current];
+    // Llave → fila: las del editor y las nuevas que va dejando el mismo archivo (si repite un producto)
+    const byCode = new Map<string, EditorRow>();
+    const byName = new Map<string, EditorRow>();
+    const index = (row: EditorRow) => {
+      if (row.barcode.trim()) byCode.set(row.barcode.trim().toLowerCase(), row);
+      parseCodes(row.extraBarcodes).forEach((c) => byCode.set(c.toLowerCase(), row));
+      if (row.name.trim()) byName.set(row.name.trim().toLowerCase(), row);
+    };
+    next.forEach((r) => !r.toDelete && index(r));
+
+    const changed = new Map<string, EditorRow>();
+    const fresh: EditorRow[] = [];
+    for (const record of records) {
+      const code = record.barcode?.trim().toLowerCase();
+      const name = record.name?.trim().toLowerCase();
+      const match = (code ? byCode.get(code) : undefined) ?? (name ? byName.get(name) : undefined);
+      // Las filas del editor no se modifican en su lugar: se copian una vez y se trabaja sobre la copia
+      let target: EditorRow;
+      if (!match) {
+        target = emptyRow();
+        fresh.push(target);
+      } else if (fresh.includes(match) || changed.get(match.key) === match) {
+        target = match;
+      } else {
+        target = { ...match };
+        changed.set(target.key, target);
+      }
+      for (const column of EDITABLE_COLUMNS) {
+        const value = record[column]?.trim();
+        if (!value) continue;
+        (target as unknown as Record<string, unknown>)[column] = column === 'unitType' ? parseUnitType(value) : value;
+      }
+      target.serverError = undefined;
+      index(target);
+    }
+
+    setRows([...fresh, ...next.map((r) => changed.get(r.key) ?? r)]);
+    return { updated: changed.size, created: fresh.length };
   }, []);
 
   // ─── Guardado ───
@@ -434,9 +515,11 @@ export function useAdvancedEditor() {
     removeRow,
     discardChanges,
     applyStock,
+    applyBarcodes,
     addProduct,
     toggleFavorite,
     pasteBlock,
+    importRows,
     save,
   };
 }

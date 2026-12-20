@@ -2,7 +2,7 @@
 
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import { Copy, Heart, ImageIcon, Layers, Loader2, Plus, RotateCcw, Save, Search, SlidersHorizontal, Table2, Trash2, Zap } from 'lucide-react';
+import { Barcode, Copy, Heart, ImageIcon, Layers, Loader2, PackagePlus, Plus, RotateCcw, Save, Search, SlidersHorizontal, Table2, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getProductImageSrc } from '@/lib/productImages';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -19,12 +19,17 @@ import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { CategoryCell } from './components/CategoryCell';
 import { CategoryManagementModal } from './components/CategoryManagementModal';
 import { QuickRestockDialog } from './components/QuickRestockDialog';
+import { BarcodeLabelsDialog } from './components/BarcodeLabelsDialog';
+import { ExcelMenu } from './components/ExcelMenu';
+import { downloadInventoryTemplate, exportInventoryToExcel, readInventoryFile } from './utils/excelUtils';
+import { ListPagination } from '@/components/ListPagination';
 
 /** Alto fijo de cada fila: permite dibujar solo las filas visibles (miles de productos sin trabarse) */
 const ROW_HEIGHT = 44;
 /** En celular o tablet vertical las filas son más altas para tocarlas con el dedo */
 const COMPACT_ROW_HEIGHT = 48;
 const OVERSCAN = 12;
+const PAGE_SIZES = [50, 100, 200, 500];
 
 /** Menos de 1024px de ancho (celular o tablet en vertical): se usa la hoja compacta */
 const COMPACT_QUERY = '(max-width: 1023px)';
@@ -166,6 +171,8 @@ function FavoriteButton({ row, onToggle, className }: { row: EditorRow; onToggle
 interface RowViewProps {
   row: EditorRow;
   visibleIndex: number;
+  /** Número que se ve en la columna #: cuenta desde la primera página */
+  rowNumber: number;
   status: RowStatus;
   errors?: Partial<Record<EditableColumn, string>>;
   onChange: (key: string, column: EditableColumn, value: string) => void;
@@ -178,7 +185,7 @@ interface RowViewProps {
   categories: string[];
 }
 
-const RowView = memo(function RowView({ row, visibleIndex, status, errors, onChange, onImage, onRemove, onDuplicate, onToggleFavorite, onKeyNav, onPaste, categories }: RowViewProps) {
+const RowView = memo(function RowView({ row, visibleIndex, rowNumber, status, errors, onChange, onImage, onRemove, onDuplicate, onToggleFavorite, onKeyNav, onPaste, categories }: RowViewProps) {
   const hasErrors = !!errors || !!row.serverError;
   const buy = Number(row.purchasePrice) || 0;
   const sell = Number(row.sellPrice) || 0;
@@ -223,7 +230,7 @@ const RowView = memo(function RowView({ row, visibleIndex, status, errors, onCha
             hasErrors || status === 'deleted' ? 'bg-rose-500' : status === 'new' ? 'bg-emerald-500' : status === 'dirty' ? 'bg-amber-500' : 'bg-transparent'
           )}
         />
-        {visibleIndex + 1}
+        {rowNumber}
       </div>
       <div className="h-full flex items-center justify-center border-r border-slate-100 dark:border-slate-800">
         <ImageCell row={row} onPick={(file) => onImage(row.key, file)} />
@@ -456,6 +463,7 @@ export default function InventoryPage() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [isCategoryManagerOpen, setIsCategoryManagerOpen] = useState(false);
   const [isQuickRestockOpen, setIsQuickRestockOpen] = useState(false);
+  const [isLabelsOpen, setIsLabelsOpen] = useState(false);
   const activeFilterCount = (category !== '__all' ? 1 : 0) + (type !== 'all' ? 1 : 0) + (stockFilter !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
 
   const visibleRows = useMemo(() => {
@@ -481,7 +489,21 @@ export default function InventoryPage() {
     });
   }, [rows, search, category, type, stockFilter, statusFilter, errorsByKey]);
 
-  const visibleKeys = useMemo(() => visibleRows.map((r) => r.key), [visibleRows]);
+  // ─── Paginación: cambiar un filtro regresa a la primera página ───
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[1]);
+  const filterSignature = `${search}|${category}|${type}|${stockFilter}|${statusFilter}`;
+  const [prevFilterSignature, setPrevFilterSignature] = useState(filterSignature);
+  if (prevFilterSignature !== filterSignature) {
+    setPrevFilterSignature(filterSignature);
+    setPage(1);
+  }
+  const totalPages = Math.max(1, Math.ceil(visibleRows.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * pageSize;
+  const pageRows = useMemo(() => visibleRows.slice(pageStart, pageStart + pageSize), [visibleRows, pageStart, pageSize]);
+
+  const visibleKeys = useMemo(() => pageRows.map((r) => r.key), [pageRows]);
   const errorCount = useMemo(
     () => rows.filter((r) => errorsByKey.has(r.key) || !!r.serverError).length,
     [rows, errorsByKey]
@@ -499,12 +521,12 @@ export default function InventoryPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [editor.isLoading]);
-  // Al cambiar entre la tabla y la hoja compacta la posición ya no corresponde: se vuelve al inicio
+  // Al cambiar entre la tabla y la hoja compacta, o de página, la posición ya no corresponde: se vuelve al inicio
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [compact]);
+  }, [compact, currentPage, pageSize]);
   const first = Math.max(0, Math.floor(scrollTop / itemHeight) - OVERSCAN);
-  const last = Math.min(visibleRows.length, Math.ceil((scrollTop + viewportHeight) / itemHeight) + OVERSCAN);
+  const last = Math.min(pageRows.length, Math.ceil((scrollTop + viewportHeight) / itemHeight) + OVERSCAN);
 
   /** Enfoca una celda aunque su fila no esté dibujada todavía: primero la desplaza a la vista */
   const focusCell = useCallback((visibleIndex: number, column: EditableColumn) => {
@@ -545,11 +567,14 @@ export default function InventoryPage() {
       const newKey = duplicateRow(key);
       if (!newKey) return;
       pendingFocusKeyRef.current = newKey;
+      // La copia queda justo debajo del original: si eso cae en la página siguiente, se va a esa página
+      const sourceIndex = visibleRows.findIndex((r) => r.key === key);
+      if (sourceIndex !== -1) setPage(Math.floor((sourceIndex + 1) / pageSize) + 1);
       // Con el filtro de "con errores" la copia (fila nueva sin errores) no se vería
       setStatusFilter((prev) => (prev === 'errors' ? 'all' : prev));
       toast.success('Fila duplicada: cambia el nombre y pon su código de barras.', { id: 'inventory-duplicate' });
     },
-    [duplicateRow]
+    [duplicateRow, visibleRows, pageSize]
   );
 
   // Enter y flechas ↑↓ se mueven entre filas en la misma columna, como en Excel; Ctrl+D duplica la fila
@@ -589,6 +614,7 @@ export default function InventoryPage() {
   const addRows = (count: number) => {
     editor.addRows(count);
     setStatusFilter('all');
+    setPage(1);
     requestAnimationFrame(() => focusCell(0, 'name'));
   };
 
@@ -631,6 +657,7 @@ export default function InventoryPage() {
             const key = addEditorRows(1);
             updateCell(key, 'barcode', code.trim());
             setStatusFilter('all');
+            setPage(1);
             requestAnimationFrame(() => focusCell(0, 'name'));
           },
         },
@@ -656,6 +683,36 @@ export default function InventoryPage() {
     if (result.failed) toast.error(`${result.failed} producto(s) no se guardaron. Revisa las filas en rojo.`);
     if (withErrors) toast.warning(`${withErrors} fila(s) con errores no se enviaron. Corrígelas y vuelve a guardar.`);
     if (result.failed || withErrors) setStatusFilter('errors');
+  };
+
+  // ─── Excel ───
+  const handleExport = async () => {
+    const saved = visibleRows.filter((r) => r.id || r.name.trim());
+    if (!saved.length) {
+      toast.warning('No hay productos para exportar con los filtros actuales.');
+      return;
+    }
+    await exportInventoryToExcel(saved);
+    toast.success(`${saved.length} producto(s) exportado(s) a Excel.`);
+  };
+
+  const handleImport = async (file: File) => {
+    try {
+      const records = await readInventoryFile(file);
+      if (!records.length) {
+        toast.warning('El archivo no trae productos con nombre o código.');
+        return;
+      }
+      const { updated, created } = editor.importRows(records);
+      setSearch('');
+      setCategory('__all');
+      setType('all');
+      setStockFilter('all');
+      setStatusFilter('changed');
+      toast.success(`Se cargaron ${created} nuevo(s) y ${updated} existente(s). Revisa la tabla y presiona Guardar.`, { duration: 8000 });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo leer el archivo.');
+    }
   };
 
   const handleDiscard = () => {
@@ -703,13 +760,31 @@ export default function InventoryPage() {
             type="button"
             onClick={() => setIsQuickRestockOpen(true)}
             disabled={isSaving}
-            title="Agregado rápido: suma lo que llegó del proveedor"
-            aria-label="Agregado rápido"
+            title="Llegó mercancía: surtir productos, cambiar precios y pagar al proveedor"
+            aria-label="Llegó mercancía"
             className={cn(outlineButton, 'flex w-10 px-0 justify-center lg:w-auto lg:px-3 text-amber-600 dark:text-amber-400')}
           >
-            <Zap className="h-4 w-4" />
-            <span className="hidden lg:inline">Agregado rápido</span>
+            <PackagePlus className="h-4 w-4" />
+            <span className="hidden lg:inline">Llegó mercancía</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setIsLabelsOpen(true)}
+            disabled={isSaving}
+            title="Generar etiquetas con código de barras (PDF)"
+            aria-label="Etiquetas con código de barras"
+            className={cn(outlineButton, 'flex w-10 px-0 justify-center lg:w-auto lg:px-3 text-slate-700 dark:text-slate-200')}
+          >
+            <Barcode className="h-4 w-4" />
+            <span className="hidden lg:inline">Etiquetas</span>
+          </button>
+          <ExcelMenu
+            onExport={handleExport}
+            onImport={handleImport}
+            onDownloadTemplate={downloadInventoryTemplate}
+            disabled={isSaving || editor.isLoading}
+            className={cn(outlineButton, 'flex w-10 px-0 justify-center lg:w-auto lg:px-3 text-emerald-700 dark:text-emerald-400')}
+          />
           <button
             type="button"
             onClick={() => setIsCategoryManagerOpen(true)}
@@ -883,13 +958,13 @@ export default function InventoryPage() {
                 </div>
               )}
 
-              {visibleRows.length === 0 ? (
+              {pageRows.length === 0 ? (
                 <p className="p-10 text-center text-sm font-bold text-slate-400">
                   {rows.length === 0 ? 'No hay productos. Usa "+ Nuevo" para agregar.' : 'Ningún producto coincide con la búsqueda.'}
                 </p>
               ) : (
-                <div className="relative" style={{ height: visibleRows.length * itemHeight }}>
-                  {visibleRows.slice(first, last).map((row, i) => {
+                <div className="relative" style={{ height: pageRows.length * itemHeight }}>
+                  {pageRows.slice(first, last).map((row, i) => {
                     const visibleIndex = first + i;
                     const View = compact ? CompactRowView : RowView;
                     return (
@@ -897,6 +972,7 @@ export default function InventoryPage() {
                         <View
                           row={row}
                           visibleIndex={visibleIndex}
+                          rowNumber={pageStart + visibleIndex + 1}
                           status={rowStatus(row)}
                           errors={errorsByKey.get(row.key)}
                           onChange={editor.updateCell}
@@ -918,6 +994,19 @@ export default function InventoryPage() {
         )}
       </div>
 
+      <ListPagination
+        page={currentPage}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        total={visibleRows.length}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        pageSizes={PAGE_SIZES}
+      />
+
       <p className="text-[11px] font-semibold text-slate-400">
         {visibleRows.length} de {rows.length} productos
         <span className="lg:hidden"> · Desliza a los lados para ver más columnas</span>
@@ -935,6 +1024,7 @@ export default function InventoryPage() {
         onRestocked={editor.applyStock}
         onProductCreated={editor.addProduct}
       />
+      <BarcodeLabelsDialog open={isLabelsOpen} onOpenChange={setIsLabelsOpen} onBarcodesAssigned={editor.applyBarcodes} />
     </div>
   );
 }
