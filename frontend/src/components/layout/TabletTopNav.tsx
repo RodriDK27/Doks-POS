@@ -487,7 +487,8 @@ export function TabletTopNav({
                             <span
                               className={cn(
                                 'min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-black flex items-center justify-center',
-                                isActive ? 'bg-white text-rose-600' : 'bg-rose-500 text-white'
+                                // En la opción elegida (fondo índigo) el contador va translúcido: un bg-white lo oscurece la regla global de modo oscuro
+                                isActive ? 'bg-white/25 text-white ring-1 ring-white/40' : 'bg-rose-500 text-white'
                               )}
                             >
                               {it.badge}

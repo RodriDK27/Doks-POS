@@ -255,8 +255,8 @@ export default function DashboardLayout({
           return;
         }
 
-        // Navegación normal una vez iniciada la app:
-        if (pathname === '/') {
+        // Navegación normal una vez iniciada la app (el Dashboard es del administrador: él sí se queda):
+        if (pathname === '/' && role !== 'ADMIN') {
           router.replace(activeReg ? '/pos' : '/register');
         } else if (!activeReg && role !== 'ADMIN' && pathname !== '/register') {
           // Si la caja está cerrada y no es admin, requerir estar en caja
