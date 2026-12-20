@@ -232,13 +232,24 @@ export class VaultService {
   /**
    * Reporte de Utilidad Real Neta del Negocio (con filtro de período)
    */
-  async getProfitReport(period: 'TODAY' | 'WEEK' | 'MONTH' | 'ALL' = 'ALL') {
+  /**
+   * Ganancia del periodo. `from` y `to` (instantes ISO, `to` exclusivo) eligen un día, mes o año exacto
+   * y tienen prioridad sobre `period`.
+   */
+  async getProfitReport(period: 'TODAY' | 'WEEK' | 'MONTH' | 'ALL' = 'ALL', from?: string, to?: string) {
     const { vault } = await this.getVaultState();
 
     let startDate: Date | undefined;
+    let endDate: Date | undefined;
     const now = new Date();
 
-    if (period === 'TODAY') {
+    if (from || to) {
+      startDate = from ? new Date(from) : undefined;
+      endDate = to ? new Date(to) : undefined;
+      if ((startDate && isNaN(startDate.getTime())) || (endDate && isNaN(endDate.getTime()))) {
+        throw new BadRequestException('Las fechas del reporte no son válidas.');
+      }
+    } else if (period === 'TODAY') {
       startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     } else if (period === 'WEEK') {
       startDate = new Date(now);
@@ -248,7 +259,10 @@ export class VaultService {
       startDate = new Date(now.getFullYear(), now.getMonth(), 1);
     }
 
-    const whereDate = startDate ? { gte: startDate } : undefined;
+    const whereDate =
+      startDate || endDate
+        ? { ...(startDate ? { gte: startDate } : {}), ...(endDate ? { lt: endDate } : {}) }
+        : undefined;
 
     // Aggregates filtrados por fecha
     const aggregates = await this.prisma.mainVaultTransaction.groupBy({

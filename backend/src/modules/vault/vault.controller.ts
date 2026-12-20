@@ -27,8 +27,12 @@ export class VaultController {
 
   @Get('profit-report')
   @Roles('ADMIN')
-  getProfitReport(@Query('period') period?: 'TODAY' | 'WEEK' | 'MONTH' | 'ALL') {
-    return this.vaultService.getProfitReport(period);
+  getProfitReport(
+    @Query('period') period?: 'TODAY' | 'WEEK' | 'MONTH' | 'ALL',
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.vaultService.getProfitReport(period, from, to);
   }
 
   @Post('transaction')
