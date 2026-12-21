@@ -16,9 +16,9 @@ const MAX_RESULTS = 50;
 
 /** Tamaños de etiqueta (mm): los más comunes en hojas de etiquetas adheribles */
 const LABEL_SIZES = {
-  small: { label: 'Chica · 50 × 25 mm', width: 50, height: 25 },
-  medium: { label: 'Mediana · 63.5 × 38 mm', width: 63.5, height: 38.1 },
-  large: { label: 'Grande · 100 × 50 mm', width: 100, height: 50 },
+  small: { label: 'Chica · 50 × 25 mm', width: 50, height: 25, nameSize: 8, priceSize: 10 },
+  medium: { label: 'Mediana · 63.5 × 38 mm', width: 63.5, height: 38.1, nameSize: 11, priceSize: 14 },
+  large: { label: 'Grande · 100 × 50 mm', width: 100, height: 50, nameSize: 16, priceSize: 20 },
 } as const;
 type LabelSize = keyof typeof LABEL_SIZES;
 
@@ -87,7 +87,7 @@ export function BarcodeLabelsDialog({ open, onOpenChange, onBarcodesAssigned }: 
   const withoutCode = selected.filter((s) => !current(s).barcode);
   const totalLabels = selected.reduce((sum, s) => sum + s.copies, 0);
 
-  const { width: labelW, height: labelH } = LABEL_SIZES[size];
+  const { width: labelW, height: labelH, nameSize, priceSize } = LABEL_SIZES[size];
   const page = PAPERS[paper];
   const columns = Math.max(1, Math.floor((page.width - 2 * PAGE_MARGIN + GAP) / (labelW + GAP)));
   const rowsPerPage = Math.max(1, Math.floor((page.height - 2 * PAGE_MARGIN + GAP) / (labelH + GAP)));
@@ -128,8 +128,6 @@ export function BarcodeLabelsDialog({ open, onOpenChange, onBarcodesAssigned }: 
       const { jsPDF } = await import('jspdf');
       const doc = new jsPDF({ unit: 'mm', format: page.format, orientation: 'portrait' });
       const padding = Math.min(2.5, labelH * 0.08);
-      const nameSize = labelH < 30 ? 6.5 : 8;
-      const priceSize = labelH < 30 ? 9 : 12;
       const pt = 0.3528; // mm por punto tipográfico
 
       let index = 0;
