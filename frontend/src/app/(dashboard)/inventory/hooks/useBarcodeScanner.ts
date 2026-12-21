@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 
-/** Un lector escribe cada carácter en pocos milisegundos; una persona tarda bastante más. */
-const MAX_GAP_MS = 50;
+/** Pausa que corta la lectura. Es amplia porque los lectores Bluetooth a veces se detienen a medio código. */
+const MAX_GAP_MS = 150;
+/** Promedio por carácter de una lectura completa; una persona tarda bastante más. */
+const MAX_AVERAGE_GAP_MS = 50;
 const MIN_LENGTH = 3;
 const BARCODE_PATTERN = /^[\w./-]+$/;
 const BARCODE_CELL_SELECTOR = '[data-cell$=":barcode"]';
@@ -41,6 +43,7 @@ export function useBarcodeScanner(onScan: (code: string) => void) {
 
   useEffect(() => {
     let buffer = '';
+    let burstStartedAt = 0;
     let lastKeyAt = 0;
     let burstTarget: EventTarget | null = null;
     let valueBeforeBurst: string | null = null;
@@ -51,10 +54,13 @@ export function useBarcodeScanner(onScan: (code: string) => void) {
         return;
       }
 
-      const now = performance.now();
+      // Hora en que llegó la tecla, no en la que se procesa: si la tabla tarda en repintarse,
+      // con performance.now() parecería una pausa y el código quedaría cortado
+      const now = event.timeStamp;
       if (now - lastKeyAt > MAX_GAP_MS) {
         // Posible inicio de lectura: se guarda lo que tenía el campo antes de la primera tecla
         buffer = '';
+        burstStartedAt = now;
         burstTarget = event.target;
         valueBeforeBurst = isTextField(event.target) ? event.target.value : null;
       }
@@ -69,6 +75,7 @@ export function useBarcodeScanner(onScan: (code: string) => void) {
 
       const code = buffer.trim();
       buffer = '';
+      if ((now - burstStartedAt) / Math.max(code.length, 1) > MAX_AVERAGE_GAP_MS) return;
       if (code.length < MIN_LENGTH || !BARCODE_PATTERN.test(code) || event.target !== burstTarget) return;
       // En la celda de código de barras la lectura es para esa celda (p. ej. al dar de alta un producto)
       if (event.target instanceof HTMLElement && event.target.matches(BARCODE_CELL_SELECTOR)) return;

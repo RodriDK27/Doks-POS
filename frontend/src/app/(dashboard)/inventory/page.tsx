@@ -1,6 +1,6 @@
 'use client';
 
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { Barcode, Copy, Heart, ImageIcon, Layers, Loader2, PackagePlus, Plus, RotateCcw, Save, Search, SlidersHorizontal, Table2, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -456,6 +456,8 @@ export default function InventoryPage() {
 
   // ─── Filtros ───
   const [search, setSearch] = useState('');
+  // La tabla se filtra en segundo plano para no frenar la escritura en el buscador (ni al lector de códigos)
+  const deferredSearch = useDeferredValue(search);
   const [category, setCategory] = useState('__all');
   const [type, setType] = useState<TypeFilter>('all');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
@@ -467,7 +469,7 @@ export default function InventoryPage() {
   const activeFilterCount = (category !== '__all' ? 1 : 0) + (type !== 'all' ? 1 : 0) + (stockFilter !== 'all' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0);
 
   const visibleRows = useMemo(() => {
-    const q = normalize(search.trim());
+    const q = normalize(deferredSearch.trim());
     const matches = (values: NonNullable<EditorRow['original']>) => {
       if (type !== 'all' && values.unitType !== type) return false;
       // Sin stock: 0 o negativo (un stock vacío cuenta como 0)
@@ -487,12 +489,12 @@ export default function InventoryPage() {
       // Una fila editada se queda donde estaba (p. ej. al cambiarle la categoría) hasta que se guarde
       return matches(row) || (status !== 'clean' && !!row.original && matches(row.original));
     });
-  }, [rows, search, category, type, stockFilter, statusFilter, errorsByKey]);
+  }, [rows, deferredSearch, category, type, stockFilter, statusFilter, errorsByKey]);
 
   // ─── Paginación: cambiar un filtro regresa a la primera página ───
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZES[1]);
-  const filterSignature = `${search}|${category}|${type}|${stockFilter}|${statusFilter}`;
+  const filterSignature = `${deferredSearch}|${category}|${type}|${stockFilter}|${statusFilter}`;
   const [prevFilterSignature, setPrevFilterSignature] = useState(filterSignature);
   if (prevFilterSignature !== filterSignature) {
     setPrevFilterSignature(filterSignature);
